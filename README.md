@@ -9,11 +9,10 @@ Hylo's xSOL is a leveraged long on SOL. Riposte is its mirror:
 ## How it works
 
 - **No one closes a short out.** A short is wiped only by a jump past its book's wipe line.
-- **The book stays near a 3x target.** A VaR band keeps it there, with the inner edge at 2.538x.
-  - Rebalances go through posted routes, with Hylo's own swap as a backstop.
+- **The book stays near a 3x target.** When it drifts out of its band, a posted route brings it back.
   - The pool never market buys or sells.
 - **Rebalances are settled against lenders.** Every rebalance settles against lenders at NAV.
-  - A new book's first fill is charged up front to lenders and aims at the inner edge.
+  - A new book's first fill is charged up front to lenders.
   - Lenders' USDC then takes the book to the 3x target.
 - **The reserve is USDC,** priced with Pyth on chain.
 - **Losses count at once; gains wait.** A loss lowers the lenders' payout straight away. Gains vest at the epoch's end.
