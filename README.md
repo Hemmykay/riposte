@@ -1,5 +1,7 @@
 # Riposte
 
+**Demo video:** [media/riposte-demo.mp4](media/riposte-demo.mp4) (1:31)
+
 The other side of Hylo. Short SOL at xSOL's own leverage, liquidation resistant.
 
 Hylo's xSOL is a leveraged long on SOL. Riposte is its mirror:
