@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="rxBTC">
+  <circle cx="32" cy="32" r="32" fill="#f7931a"/>
+  <g fill="none" stroke="#ffffff" stroke-width="4"><path d="M25 21 H34 A5 5 0 0 1 34 31 H25 M25 31 H36 A6 6 0 0 1 36 43 H25"/><line x1="25" y1="19" x2="25" y2="45"/><line x1="29" y1="16" x2="29" y2="21"/><line x1="34" y1="16" x2="34" y2="21"/><line x1="29" y1="43" x2="29" y2="48"/><line x1="34" y1="43" x2="34" y2="48"/></g>
+  <g fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M12 44 L18 50 M18 44 L12 50"/>
+    <path d="M49 9 V20 M45 16 L49 20 L53 16"/>
+  </g>
+</svg>

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Riposte: Short SOL</title>
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;800&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<div id="app" class="app">
+
+  <div class="forkbar num" id="forkbar" hidden>
+    <span id="forknote">The backend is not answering. What you see is the last state it sent.</span>
+  </div>
+
+  <header class="hdr">
+    <a class="brand" href="/short" aria-label="Riposte, home">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="12" fill="none" stroke="#1a1817" stroke-width="2"></circle><path d="M6 9 L20 17" stroke="#990f3d" stroke-width="2.4" stroke-linecap="round"></path><path d="M16 17 H20 V13" fill="none" stroke="#990f3d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      <span class="brand-word">Riposte</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a href="/short" data-nav="short">Short</a>
+      <a href="/lend" data-nav="lend">Lend</a>
+      <a href="/portfolio" data-nav="portfolio">Portfolio</a>
+      <a href="/analytics" data-nav="analytics">Analytics</a>
+      <a href="/admin" data-nav="admin">Admin</a>
+    </nav>
+    <div class="grow"></div>
+    <span class="num crchip" id="crchip" hidden></span>
+    <div class="fwrap" id="fwrap" hidden>
+      <button type="button" class="fbtn" id="fbtn" data-g="faucet" aria-haspopup="dialog" aria-expanded="false" aria-label="Test faucet: mint tokens on this fork" title="Test faucet">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10a4 4 0 0 1 4 4v1"></path><path d="M3 5v6"></path><path d="M8 8V4M6 4h4"></path><path d="M17 17.5c0 1-.8 1.8-1.5 1.8s-1.5-.8-1.5-1.8c0-1 1.5-3 1.5-3s1.5 2 1.5 3z" transform="translate(1.5 0)"></path></svg>
+        <span class="wtxt">Faucet</span>
+      </button>
+      <div class="wmenu fmenu" id="fmenu" role="dialog" aria-label="Test faucet" hidden></div>
+    </div>
+    <div class="wwrap">
+      <button type="button" class="wbtn" id="wbtn" data-g="wallets" aria-haspopup="menu" aria-expanded="false" aria-label="Wallet">
+        <svg class="wic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"></rect><path d="M16 12.5h2M3 9h14V6"></path></svg>
+        <span class="num wtxt" id="wbal">Wallet</span><span class="wtxt waddr" id="waddr"></span>
+      </button>
+      <div class="wmenu" id="wmenu" role="menu" hidden></div>
+    </div>
+  </header>
+
+  <main class="main" id="main"></main>
+
+  <div class="fab" id="fab"></div>
+  <nav class="tabbar" aria-label="Main, phone">
+    <a href="/short" data-nav="short"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l6 6 4-4 8 8"></path><path d="M15 16h6v-6"></path></svg>Short</a>
+    <a href="/lend" data-nav="lend"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"></ellipse><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"></path></svg>Lend</a>
+    <a href="/portfolio" data-nav="portfolio"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="1"></rect><path d="M8 7V4h8v3M3 12h18"></path></svg>Portfolio</a>
+    <a href="/analytics" data-nav="analytics"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 20v-8M11 20V5M16 20v-11M21 20v-5"></path></svg>Analytics</a>
+    <!-- The phone's fourth tab is Analytics (research/01 §83). More stays in the page, unseen, for app.js; Admin is reached from the wallet menu. -->
+    <button type="button" hidden data-g="more" data-more aria-haspopup="menu" aria-expanded="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1.2"></circle><circle cx="12" cy="12" r="1.2"></circle><circle cx="19" cy="12" r="1.2"></circle></svg>More</button>
+  </nav>
+  <nav class="moremenu" id="moremenu" aria-label="More pages" hidden>
+    <a href="/analytics" data-nav="analytics">Analytics</a>
+    <a href="/admin" data-nav="admin">Admin</a>
+  </nav>
+</div>
+
+<div id="scrim" hidden></div>
+<aside id="drawer" role="dialog" aria-label="Fork controls" hidden></aside>
+<div id="toasts" role="status" aria-live="polite"></div>
+
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

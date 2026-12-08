@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="rxHYPE">
+  <circle cx="32" cy="32" r="32" fill="#97fce4"/>
+  <g fill="#072723"><circle cx="24.5" cy="32" r="7.5"/><circle cx="39.5" cy="32" r="7.5"/><rect x="24.5" y="27" width="15" height="10"/></g>
+  <g fill="none" stroke="#072723" stroke-width="3" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M12 44 L18 50 M18 44 L12 50"/>
+    <path d="M49 9 V20 M45 16 L49 20 L53 16"/>
+  </g>
+</svg>

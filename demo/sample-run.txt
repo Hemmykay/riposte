@@ -1,0 +1,67 @@
+xAsset shorts scaffold on a surfpool mainnet fork
+fork: http://127.0.0.1:8899 | program 6gBfxzeukQPJfGkqCvBaDAiiPtVpetY5vRwPW8n3FheM | Hylo state 9cd2sAfbBvKs4SX9YKo4dcjwP3TgTVQ8dT5koshGcDND
+
+Setup
+   pool created: target 2.88x on SOL, buy route under 2.02x, sell route over 4.58x
+   buy route ask +95 bps -> -130 bps, sell route bid -100 bps -> +150 bps, over 10 minutes
+   lender deposits 3,000,000 xSOL
+
+Act 1. Alice opens a short with $10,000
+   SOL $60.23 | Hylo CR 158.0% | xSOL NAV $0.009561, 2.72x on SOL | Hylo's swap: xSOL -> hyUSD open, hyUSD -> xSOL closed
+      Alice: reserve $10,000.00, owes 0 xSOL, 0.00x on SOL, buy route open at +95 bps vs NAV, 1,116,962 xSOL to go
+   keeper tries Hylo's swap at once -> refused: RouteStillBetter: The route's own price has not reached Hylo's price yet, so the route is still the better option
+   -> a buyer bought 400,000 xSOL from the pool for $3,860.45: +94 bps vs NAV
+      Alice: reserve $13,860.45, owes 400,000 xSOL, 1.04x on SOL, buy route open at +94 bps vs NAV, 716,843 xSOL to go
+   ... 9 minutes pass (fork clock moved 540 s) ...
+      Alice: reserve $13,860.45, owes 400,000 xSOL, 1.04x on SOL, buy route open at -108 bps vs NAV (held at Hylo's price), 701,898 xSOL to go
+   -> the pool sold 701,898 xSOL on Hylo's swap for $6,640.30: -105 bps vs NAV
+      Alice: reserve $20,500.75, owes 1,101,898 xSOL, 2.88x on SOL, no route (inside its band)
+
+Act 2. SOL jumps 12%
+   SOL $67.45 | Hylo CR 176.7% | xSOL NAV $0.012694, 2.30x on SOL | Hylo's swap: xSOL -> hyUSD open, hyUSD -> xSOL closed
+      Alice: reserve $20,500.75, owes 1,101,898 xSOL, 4.95x on SOL, sell route open at -82 bps vs NAV, 455,650 xSOL to go
+   keeper tries Hylo's swap -> refused: HyloSwapClosed: Hylo's swap is closed in the direction this short needs
+   Bob opens a short with $3,000
+   -> 295,506 xSOL of debt ($3,751.14) moved between the two shorts: 0 bps vs NAV
+      Alice: reserve $16,749.61, owes 806,392 xSOL, 3.62x on SOL, sell route open at -100 bps vs NAV, 162,780 xSOL to go
+      Bob: reserve $6,751.14, owes 295,506 xSOL, 2.88x on SOL, no route (inside its band)
+   -> an xSOL holder sold 162,800 xSOL to the pool for $2,046.12: -99 bps vs NAV
+      Alice: reserve $14,703.49, owes 643,591 xSOL, 2.88x on SOL, no route (inside its band)
+
+Act 3. SOL falls; Hylo's CR drops under 150%
+   SOL $54.89 | Hylo CR 143.8% | xSOL NAV $0.007248, 3.28x on SOL | Hylo's swap: hyUSD -> xSOL open, xSOL -> hyUSD closed
+      Alice: reserve $14,703.49, owes 643,591 xSOL, 1.53x on SOL, buy route open at +95 bps vs NAV, 576,388 xSOL to go
+      Bob: reserve $6,751.14, owes 295,506 xSOL, 1.53x on SOL, buy route open at +95 bps vs NAV, 264,650 xSOL to go
+   Alice asks to close
+   -> 262,444 xSOL of debt ($1,902.22) moved between the two shorts: 0 bps vs NAV
+      Alice: reserve $12,801.26, owes 381,147 xSOL, 0.90x on SOL, sell route open at -100 bps vs NAV, 381,147 xSOL to go
+      Bob: reserve $8,653.36, owes 557,950 xSOL, 2.88x on SOL, no route (inside its band)
+   keeper tries Hylo's swap at once -> refused: RouteStillBetter: The route's own price has not reached Hylo's price yet, so the route is still the better option
+   ... 9 minutes pass (fork clock moved 540 s) ...
+      Alice: reserve $12,801.26, owes 381,147 xSOL, 0.90x on SOL, sell route open at +125 bps vs NAV (held at Hylo's price), 381,147 xSOL to go
+   -> the pool bought 381,147 xSOL on Hylo's swap for $2,792.34: +108 bps vs NAV
+      Alice: reserve $10,008.93, owes 0 xSOL, 0.00x on SOL, no route (inside its band)
+   Alice is paid $10,008.93
+   Bob asks to close
+   -> an xSOL holder sold 557,950 xSOL to the pool for $4,003.65: -100 bps vs NAV
+      Bob: reserve $4,649.71, owes 0 xSOL, 0.00x on SOL, no route (inside its band)
+   Bob is paid $4,649.71
+   lender withdraws 3,000,000 xSOL
+
+Result
+   SOL: $60.23 -> $67.45 (+12.0%) -> $54.89 (-8.9% from the start)
+   Alice: $10,000.00 in, $10,008.93 out (0.1%). Opened before the jump, held through it, closed after the fall.
+   Bob:   $3,000.00 in, $4,649.71 out (55.0%). Opened after the jump, closed after the fall.
+   Lender: 3,000,000 xSOL in, 3,000,000 xSOL out.
+   Pool books after: lent 0, idle 213, debt 0, reserve 0 (atoms); vaults hold 213 xSOL atoms and 0 hyUSD atoms.
+
+Every trade the pool made
+   act        how            who             xSOL          hyUSD      price vs NAV   compute units
+   1 open     buy_route      a buyer           400,000      $3,860.45      +94 bps          46,023
+   1 open     hylo_sell      keeper            701,898      $6,640.30     -105 bps         104,495
+   2 squeeze  net            keeper            295,506      $3,751.14        0 bps          29,202
+   2 squeeze  sell_route     an xSOL holder    162,800      $2,046.12      -99 bps          43,109
+   3 close    net            keeper            262,444      $1,902.22        0 bps          26,514
+   3 close    hylo_buy       keeper            381,147      $2,792.34     +108 bps         104,385
+   3 close    sell_route     an xSOL holder    557,950      $4,003.65     -100 bps          40,744
+   on routes $9,910.22, netted $5,653.36, on Hylo's swap $9,432.63; at market: $0.00

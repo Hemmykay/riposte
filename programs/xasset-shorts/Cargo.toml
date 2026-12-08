@@ -1,0 +1,31 @@
+[package]
+name = "xasset-shorts"
+version = "0.1.0"
+description = "Shorts on Hylo xAssets: scaffold (lender pool, isolated shorts, leverage ladder, routes, netting, Hylo's swap)"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "xasset_shorts"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+
+[dependencies]
+anchor-lang = { version = "=1.0.2", features = ["init-if-needed"] }
+# Token and associated-token helpers only. anchor-spl 1.0.2's IDL build needs its
+# default features (token-2022), so this program is built with `anchor build --no-idl`
+# and the demo carries the instruction layouts itself (demo/interface.mjs).
+anchor-spl = { version = "=1.0.2", default-features = false, features = ["token", "associated_token"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

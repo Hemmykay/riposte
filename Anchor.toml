@@ -1,0 +1,18 @@
+[toolchain]
+package_manager = "npm"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+xasset_shorts = "6gBfxzeukQPJfGkqCvBaDAiiPtVpetY5vRwPW8n3FheM"
+
+[provider]
+cluster = "localnet"
+wallet = "demo/.keys/payer.json"
+
+[scripts]
+test = "cargo test"
+
+[hooks]

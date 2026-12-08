@@ -1,0 +1,92 @@
+{
+ "params": {
+  "target": 28800,
+  "sellTrigger": 45800,
+  "buyTrigger": 20160,
+  "sellOuter": 95000,
+  "sellStart": -100,
+  "sellEnd": 150,
+  "buyStart": 95,
+  "buyEnd": -130,
+  "rampSecs": 600
+ },
+ "prices": {
+  "P1": 60.2259637808731,
+  "P2": 67.45307943457787,
+  "P3": 54.8894859775046
+ },
+ "fills": [
+  {
+   "step": "1 open",
+   "kind": "buy_route",
+   "who": "a buyer",
+   "xasset": 400000,
+   "stable": 3860.452,
+   "bps": 94,
+   "units": 46023
+  },
+  {
+   "step": "1 open",
+   "kind": "hylo_sell",
+   "who": "keeper",
+   "xasset": 701898.063432,
+   "stable": 6640.296479,
+   "bps": -105,
+   "units": 104495
+  },
+  {
+   "step": "2 squeeze",
+   "kind": "net",
+   "who": "keeper",
+   "xasset": 295506.356944,
+   "stable": 3751.139669,
+   "bps": 0,
+   "units": 29202
+  },
+  {
+   "step": "2 squeeze",
+   "kind": "sell_route",
+   "who": "an xSOL holder",
+   "xasset": 162800.451646,
+   "stable": 2046.119869,
+   "bps": -99,
+   "units": 43109
+  },
+  {
+   "step": "3 close",
+   "kind": "net",
+   "who": "keeper",
+   "xasset": 262444.075566,
+   "stable": 1902.224053,
+   "bps": 0,
+   "units": 26514
+  },
+  {
+   "step": "3 close",
+   "kind": "hylo_buy",
+   "who": "keeper",
+   "xasset": 381147.179489,
+   "stable": 2792.335057,
+   "bps": 108,
+   "units": 104385
+  },
+  {
+   "step": "3 close",
+   "kind": "sell_route",
+   "who": "an xSOL holder",
+   "xasset": 557950.43251,
+   "stable": 4003.649209,
+   "bps": -100,
+   "units": 40744
+  }
+ ],
+ "aliceOut": 10008.929831,
+ "bobOut": 4649.714513,
+ "lenderOut": 3000000,
+ "pool": {
+  "lent": "0",
+  "idle": "213",
+  "debt": "0",
+  "reserve": "0"
+ }
+}

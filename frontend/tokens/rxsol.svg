@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="rxSOL">
+  <circle cx="32" cy="32" r="32" fill="#990f3d"/>
+  <g fill="#fff1ec"><polygon points="24,21 42,21 38,26 20,26"/><polygon points="20,29 38,29 42,34 24,34"/><polygon points="24,37 42,37 38,42 20,42"/></g>
+  <g fill="none" stroke="#fff1ec" stroke-width="3" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M12 44 L18 50 M18 44 L12 50"/>
+    <path d="M49 9 V20 M45 16 L49 20 L53 16"/>
+  </g>
+</svg>
