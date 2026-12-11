@@ -84,4 +84,6 @@ pub enum ShortsError {
     AlreadyVested,
     #[msg("That is more than this pot holds")]
     CoverTooLarge,
+    #[msg("Today's allowance for taking xSOL out is used up. Withdraw less, take USDC, or try tomorrow")]
+    RedeemCap,
 }

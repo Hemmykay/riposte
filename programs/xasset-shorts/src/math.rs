@@ -111,9 +111,8 @@ pub fn sync_route(s: &mut Short, side: u8, now: i64) {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct RoutePrice {
-    /// 0 at the inner bound, 10_000 at the outer bound.
-    pub urgency_e4: u128,
     /// The route's own price against NAV, in bps.
     pub bps: i128,
     /// The route's own price.
@@ -125,58 +124,63 @@ pub struct RoutePrice {
     pub hylo_better: bool,
 }
 
-/// How far the short sits from the inner bound toward the outer bound, 0 to 10_000.
-/// This is Hylo's own rule: the premium comes from where leverage is between the
-/// bounds, not from how long the route has been open (research/01 §20).
-///   sell route  0 at the sell trigger (3.857x), 10_000 at the outer bound (6x)
-///   buy route   0 at the buy trigger (2.538x), 10_000 at the outer bound (2.333x)
-/// A new short has no debt, so it sits past the buy route's outer bound and opens at
-/// the last price. A closing or wiped short pays the sell route's last price: the
-/// owner (or the wipe) wants out now, and that is the price that brings a seller in.
-pub fn urgency_e4(side: u8, s: &Short, v: &ShortView, p: &Params) -> u128 {
+fn line(x: i128, x0: i128, y0: i128, x1: i128, y1: i128) -> i128 {
+    y0 + (y1 - y0) * (x - x0) / (x1 - x0).max(1)
+}
+
+/// A route's price against NAV, in bps, with the book at leverage `lev_e4`. This is Hylo's own
+/// rule: the price comes from where leverage is between the bounds, not from a clock (01 §20).
+///   sell route  `sell_start` at the sell trigger (3.857x), a straight line to the knee (5x), a
+///               second one to `sell_end` at the outer bound (6x), flat past both ends
+///   buy route   `buy_start` at the buy trigger (2.538x), a straight line to `buy_end` at the
+///               outer bound (2.333x), flat past both ends
+pub fn curve_bps(side: u8, lev_e4: u128, p: &Params) -> i128 {
+    let lev = lev_e4.min(u32::MAX as u128) as i128;
     if side == SIDE_SELL {
-        // Closing, or trimming after a holder took part out: the holders' own trade, at the last price.
-        if s.closing || s.trim {
-            return E4;
-        }
-        let (trigger, outer) = (p.sell_trigger_lev_e4 as u128, p.sell_outer_lev_e4 as u128);
-        if v.lev_e4 >= outer {
-            E4
-        } else if v.lev_e4 > trigger {
-            (v.lev_e4 - trigger) * E4 / (outer - trigger)
+        let (trigger, outer) = (p.sell_trigger_lev_e4 as i128, p.sell_outer_lev_e4 as i128);
+        let (start, end) = (p.sell_start_bps as i128, p.sell_end_bps as i128);
+        let (knee, knee_bps) = (p.sell_knee_lev_e3 as i128 * 10, p.sell_knee_bps as i128);
+        if lev <= trigger {
+            start
+        } else if lev >= outer {
+            end
+        } else if knee > trigger && knee < outer {
+            if lev <= knee { line(lev, trigger, start, knee, knee_bps) } else { line(lev, knee, knee_bps, outer, end) }
         } else {
-            0
+            line(lev, trigger, start, outer, end)
         }
     } else {
-        // Opening, or levering up money a holder just added: the holders' own trade, at the last price.
-        if !s.banded {
-            return E4;
-        }
-        let (trigger, outer) = (p.buy_trigger_lev_e4 as u128, p.buy_outer_lev_e4 as u128);
-        if v.lev_e4 <= outer {
-            E4
-        } else if v.lev_e4 < trigger {
-            (trigger - v.lev_e4) * E4 / (trigger - outer).max(1)
+        let (trigger, outer) = (p.buy_trigger_lev_e4 as i128, p.buy_outer_lev_e4 as i128);
+        let (start, end) = (p.buy_start_bps as i128, p.buy_end_bps as i128);
+        if lev >= trigger {
+            start
+        } else if lev <= outer {
+            end
         } else {
-            0
+            line(trigger - lev, 0, start, trigger - outer, end)
         }
     }
 }
 
-/// The route's price: a straight line from its first spread at the inner bound to
-/// its last spread at the outer bound. `_now` is not used; there is no clock.
+/// The route's price in bps for this short at leverage `lev_e4`. A closing or wiped book, a trim
+/// and a book not yet opened are their holders' own trades and pay the route's last price.
+pub fn route_bps(side: u8, s: &Short, lev_e4: u128, p: &Params) -> i128 {
+    if side == SIDE_SELL && (s.closing || s.trim) {
+        p.sell_end_bps as i128
+    } else if side == SIDE_BUY && !s.banded {
+        p.buy_end_bps as i128
+    } else {
+        curve_bps(side, lev_e4, p)
+    }
+}
+
+/// The route's price with the book at leverage `lev_e4`.
 ///
 /// The spread sits on the side of Pyth's confidence band that protects the pool,
 /// as Hylo mints at the upper bound and redeems at the lower one: the pool buys
 /// xAsset from the lower-bound NAV and sells it from the upper-bound NAV.
-pub fn route_price(side: u8, s: &Short, v: &ShortView, h: &HyloView, p: &Params, _now: i64) -> RoutePrice {
-    let urgency_e4 = urgency_e4(side, s, v, p);
-    let (start, end) = if side == SIDE_SELL {
-        (p.sell_start_bps as i128, p.sell_end_bps as i128)
-    } else {
-        (p.buy_start_bps as i128, p.buy_end_bps as i128)
-    };
-    let bps = start + (end - start) * urgency_e4 as i128 / E4 as i128;
+pub fn route_price_at(side: u8, s: &Short, lev_e4: u128, h: &HyloView, p: &Params) -> RoutePrice {
+    let bps = route_bps(side, s, lev_e4, p);
     let base = if side == SIDE_SELL { h.nav_lo } else { h.nav_hi };
     let own = (base as i128 * (E4 as i128 + bps) / E4 as i128) as u128;
     let (price, hylo_better) = if side == SIDE_SELL && h.can_buy {
@@ -186,7 +190,51 @@ pub fn route_price(side: u8, s: &Short, v: &ShortView, h: &HyloView, p: &Params,
     } else {
         (own, false)
     };
-    RoutePrice { urgency_e4, bps, own, price, hylo_better }
+    RoutePrice { bps, own, price, hylo_better }
+}
+
+/// The route's price where the book stands now: what the smallest fill gets. `_now` is not
+/// used; there is no clock.
+pub fn route_price(side: u8, s: &Short, v: &ShortView, h: &HyloView, p: &Params, _now: i64) -> RoutePrice {
+    route_price_at(side, s, v.lev_e4, h, p)
+}
+
+/// The book's leverage once its debt has moved by `change` xAsset, valued at NAV with its equity
+/// unchanged: where a rebalance leaves it, since a rebalance settles at NAV.
+pub fn lev_after(v: &ShortView, h: &HyloView, change: i128) -> u128 {
+    if v.equity <= 0 {
+        return u128::MAX;
+    }
+    let debt_value = (v.debt_value as i128 + change * h.nav_mid as i128 / E9 as i128).max(0) as u128;
+    h.lev_e4 * debt_value / v.equity as u128
+}
+
+/// One fill of the short's route: its price and the xAsset traded, for a filler offering up to
+/// `max_xasset`.
+///
+/// A rebalance is priced as Hylo prices its own (research/01 §102; SDK `rebalance/pricing.rs`,
+/// `projected_rebalance_*_state`): the whole fill trades at one price, read at the leverage the
+/// fill leaves the book at, projected at NAV. A filler who takes the whole route lands the book
+/// at the edge and gets the edge's price; only a small fill far from the edge gets the far price.
+/// Opening, closing and trimming are sized and priced at the route's last price, as before.
+pub fn route_quote(side: u8, s: &Short, v: &ShortView, h: &HyloView, p: &Params, max_xasset: u64, idle: u64) -> (RoutePrice, u128) {
+    let max = max_xasset as u128;
+    if !at_nav(s) {
+        let rp = route_price_at(side, s, v.lev_e4, h, p);
+        return (rp, route_fill(side, s, v, h, p, rp.price, idle).min(max));
+    }
+    let nav = h.nav_mid;
+    if side == SIDE_SELL {
+        // Debt the book repays, at NAV, to be back just inside its sell trigger.
+        let cut = sell_fill(s, v, h, p, nav);
+        let rp = route_price_at(side, s, lev_after(v, h, -(cut.min(max) as i128)), h, p);
+        (rp, max.min(cut * nav / rp.price.max(1)))
+    } else {
+        // Debt the book takes on, at NAV, to be back just inside its buy trigger.
+        let add = buy_fill(s, v, h, p, nav, u64::MAX);
+        let rp = route_price_at(side, s, lev_after(v, h, add.min(max).min(idle as u128) as i128), h, p);
+        (rp, max.min(add * nav / rp.price.max(1)).min(idle as u128))
+    }
 }
 
 /// xAsset the pool buys back at `price` to bring the short down to the high edge
@@ -327,20 +375,22 @@ pub fn log_hylo(h: &HyloView) {
 /// One line with the short's state and its route's quote, for keepers and for the demo.
 pub fn log_short(tag: &str, s: &Short, h: &HyloView, p: &Params, idle: u64, now: i64) {
     let v = short_view(s.reserve, s.debt, h);
-    let (bps, own, price, fill, hylo_better) = if s.route_side == SIDE_NONE {
-        (0, 0, 0, 0, false)
+    // The quote is for a filler who takes the whole route; `first_bps` is what the smallest fill gets.
+    let (bps, own, price, fill, hylo_better, first_bps) = if s.route_side == SIDE_NONE {
+        (0, 0, 0, 0, false, 0)
     } else {
-        let rp = route_price(s.route_side, s, &v, h, p, now);
-        let fill = route_fill(s.route_side, s, &v, h, p, rp.price, idle);
-        (rp.bps, rp.own, rp.price, fill, rp.hylo_better)
+        let (rp, fill) = route_quote(s.route_side, s, &v, h, p, u64::MAX, idle);
+        (rp.bps, rp.own, rp.price, fill, rp.hylo_better, route_price(s.route_side, s, &v, h, p, now).bps)
     };
-    // What the USDC door can take (`lend_stable`): new debt up to the target at the upper NAV, not
-    // capped by idle xAsset, because the door spends none.
-    let door = if s.closing { 0 } else { debt_room(&v, h, p.target_lev_e4 as i128, h.nav_hi.max(1)) };
-    // What lenders may take out as USDC (`withdraw_stable`): debt down to the target, at the lower NAV.
-    let exit = if s.closing { 0 } else { debt_cut_room(&v, h, p.target_lev_e4 as i128, h.nav_lo.max(1)).min(s.debt as u128) };
+    // What the USDC door can take (`lend_stable`): new debt up to the buy trigger at the upper NAV
+    // (research/01 §173), not capped by idle xAsset, because the door spends none.
+    let door = if s.closing { 0 } else { debt_room(&v, h, p.buy_trigger_lev_e4 as i128, h.nav_hi.max(1)) };
+    // What lenders may take out as USDC (`withdraw_stable`): debt down to the sell trigger, at the lower NAV
+    // (research/01 §176); `exit_last` down to the target, open only when a claim can't leave as xAsset.
+    let exit = if s.closing { 0 } else { debt_cut_room(&v, h, p.sell_trigger_lev_e4 as i128, h.nav_lo.max(1)).min(s.debt as u128) };
+    let exit_last = if s.closing { 0 } else { debt_cut_room(&v, h, p.target_lev_e4 as i128, h.nav_lo.max(1)).min(s.debt as u128) };
     msg!(
-        "XS short tag={} id={} reserve={} debt={} lev_e4={} side={} bps={} own_e9={} price_e9={} fill={} hylo_better={} door={} exit={}",
+        "XS short tag={} id={} reserve={} debt={} lev_e4={} side={} bps={} own_e9={} price_e9={} fill={} hylo_better={} door={} exit={} exit_last={} first_bps={}",
         tag,
         s.id,
         s.reserve,
@@ -353,6 +403,8 @@ pub fn log_short(tag: &str, s: &Short, h: &HyloView, p: &Params, idle: u64, now:
         fill,
         hylo_better as u8,
         door,
-        exit
+        exit,
+        exit_last,
+        first_bps
     );
 }

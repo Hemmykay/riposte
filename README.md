@@ -26,7 +26,7 @@ Hylo's xSOL is a leveraged long on SOL. Riposte is its mirror:
 | `programs/xasset-shorts/` | Anchor program: open/close shorts, lend in xSOL or USDC, exits, rebalancing routes, epoch settlement, write-off |
 | `backend/` | Bun server for the app. It runs a surfpool fork of mainnet and a keeper that settles epochs and fills routes. |
 | `frontend/` | The app: trade rxSOL, lend for yxSOL, analytics |
-| `demo/` | Scripted runs against Hylo's real program on the fork, an adversarial test and a sample run |
+| `demo/` | A scripted run against Hylo's real program on the fork, and a recorded sample run |
 
 ## Run it
 

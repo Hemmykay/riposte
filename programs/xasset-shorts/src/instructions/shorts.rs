@@ -46,7 +46,7 @@ pub struct OpenShort<'info> {
     /// CHECK: the pool's current book, if it has one (`Pool::book`); checked in the handler.
     /// Pass the pool's own address when there is none.
     pub prev_book: UncheckedAccount<'info>,
-    /// CHECK: Hylo's state account, checked in `hylo::load`. Sizes the opening charge.
+    /// CHECK: Hylo's state account, checked in `hylo::load`.
     #[account(address = pool.hylo_state)]
     pub hylo_state: UncheckedAccount<'info>,
     /// CHECK: the price account Hylo reads, checked in `hylo::load`.
@@ -87,18 +87,18 @@ pub fn handle_open_short(ctx: Context<OpenShort>, id: u64, amount: u64) -> Resul
     )?;
     let clock = Clock::get()?;
     let now = clock.unix_timestamp;
-    let h = hylo::load_in(&ctx.accounts.hylo_state, &ctx.accounts.oracle, &ctx.accounts.usdc_oracle, ctx.accounts.pool.stable_mint, ctx.accounts.xasset_mint.supply, &clock)?;
+    // Loaded to check Hylo is live and its accounts are the right ones; a new book has no debt to price.
+    let _h = hylo::load_in(&ctx.accounts.hylo_state, &ctx.accounts.oracle, &ctx.accounts.usdc_oracle, ctx.accounts.pool.stable_mint, ctx.accounts.xasset_mint.supply, &clock)?;
     let params = ctx.accounts.pool.params;
     // The opening fee (fees.rs): what is left is the short's reserve, one share per hyUSD of it.
-    let (protocol_fee, lender_fee) = crate::fees::open_fees(&ctx.accounts.pool, amount);
-    let net = amount - protocol_fee - lender_fee;
-    // The first money pays what every later buy pays (shares.rs, research/01 §95): the buy route's
-    // last price on the debt it leaves the book short of at the buy trigger, to the lenders. The
-    // route then levers the book only to that inner edge and settles at NAV against the lenders,
-    // as every rebalance does; lenders' USDC (`lend_stable`) takes it on toward the target.
-    let lack = net as u128 * params.buy_trigger_lev_e4 as u128 / h.lev_e4.max(1);
-    let charge = (lack * params.buy_end_bps.unsigned_abs() as u128 / E4).min(net as u128 / 2) as u64;
-    let net = net - charge;
+    // A new book has no debt, so it is in the normal zone.
+    let protocol_fee = crate::fees::open_fee(amount, 0, &params);
+    let net = amount - protocol_fee;
+    // The first money pays the opening fee and nothing more, as every later buy (research/01 §134):
+    // no out-of-band charge. The buy route levers the book to its inner edge and settles at NAV
+    // against the lenders, as every rebalance does, as Hylo's rebalances settle against its pool;
+    // lenders' USDC (`lend_stable`) takes it on toward the target.
+    let charge = 0u64;
     require!(net > DEAD_SHARES, ShortsError::AmountTooSmall);
     let short = &mut ctx.accounts.short;
     short.pool = ctx.accounts.pool.key();
@@ -133,11 +133,9 @@ pub fn handle_open_short(ctx: Context<OpenShort>, id: u64, amount: u64) -> Resul
     pool.accrued_at = now;
     pool.reserve = pool.reserve.checked_add(net).ok_or(ShortsError::Math)?;
     let protocol = crate::fees::book_protocol(pool, protocol_fee)?;
-    crate::fees::book_lenders(pool, lender_fee)?;
-    crate::fees::book_lenders(pool, charge)?;
     msg!(
-        "XS open_short id={} deposit={} reserve={} protocol_fee={} lender_fee={} protocol={} charge={}",
-        id, amount, net, protocol_fee, lender_fee, protocol, charge
+        "XS open_short id={} deposit={} reserve={} protocol_fee={} lender_fee=0 protocol={} charge={}",
+        id, amount, net, protocol_fee, protocol, charge
     );
     Ok(())
 }
@@ -201,7 +199,6 @@ pub fn handle_settle_close(ctx: Context<SettleClose>) -> Result<()> {
     require!(ctx.accounts.short.debt == 0, ShortsError::DebtOutstanding);
     // A walked close has already handed its xAsset back through the sell route; scarcity is
     // judged as the pool stands now.
-    let was_scarce = crate::fees::scarce(&ctx.accounts.pool);
     let pool_key = ctx.accounts.pool.key();
     let bump = ctx.accounts.pool.vault_auth_bump;
     pay_out_short(
@@ -213,7 +210,6 @@ pub fn handle_settle_close(ctx: Context<SettleClose>) -> Result<()> {
         &mut ctx.accounts.pool,
         &ctx.accounts.short,
         ctx.remaining_accounts,
-        was_scarce,
     )
 }
 
@@ -229,13 +225,12 @@ fn pay_out_short<'v>(
     pool: &mut Pool,
     short: &Short,
     remaining: &[AccountInfo],
-    was_scarce: bool,
 ) -> Result<()> {
     let (id, owed, deposited) = (short.id, short.reserve, short.deposited);
     let (mut payout, mut cost, mut short_by, mut fee) = (owed, 0, 0, 0);
     if owed > 0 {
         // The closing fee (fees.rs) stays in the pool; only the rest is pulled and paid.
-        fee = crate::fees::close_fee_when(was_scarce, owed).min(owed);
+        fee = crate::fees::close_fee_flat(owed).min(owed);
         let pulled = pull_hyusd(pool_key, pool, vault_auth.key(), stable_vault, owed - fee, remaining)?;
         cost = pulled.cost.min(owed - fee);
         charge_pots(pool, pulled.cost - cost)?;
@@ -309,7 +304,6 @@ pub struct CloseNow<'info> {
 /// fee when it is not. Then the remaining reserve is paid out. No Dutch walk.
 /// The pool does not buy on a market.
 pub fn handle_close_now(ctx: Context<CloseNow>) -> Result<()> {
-    let was_scarce = crate::fees::scarce(&ctx.accounts.pool);
     let clock = Clock::get()?;
     let h = hylo::load_in(&ctx.accounts.hylo_state, &ctx.accounts.oracle, &ctx.accounts.usdc_oracle, ctx.accounts.pool.stable_mint, ctx.accounts.xasset_mint.supply, &clock)?;
     let pool_key = ctx.accounts.pool.key();
@@ -370,7 +364,6 @@ pub fn handle_close_now(ctx: Context<CloseNow>) -> Result<()> {
         &mut ctx.accounts.pool,
         &ctx.accounts.short,
         ctx.remaining_accounts,
-        was_scarce,
     )
 }
 
@@ -419,7 +412,6 @@ pub struct CloseOnHylo<'info> {
 /// hyUSD → xSOL direction has to be open, and the reserve has to cover Hylo's
 /// price. If the swap does not clear the debt, the whole transaction reverts.
 pub fn handle_close_on_hylo(ctx: Context<CloseOnHylo>) -> Result<()> {
-    let was_scarce = crate::fees::scarce(&ctx.accounts.pool);
     let clock = Clock::get()?;
     let h = hylo::load_in(&ctx.accounts.hylo_state, &ctx.accounts.oracle, &ctx.accounts.usdc_oracle, ctx.accounts.pool.stable_mint, ctx.accounts.xasset_mint.supply, &clock)?;
     require!(h.can_buy, ShortsError::HyloSwapClosed);
@@ -494,7 +486,6 @@ pub fn handle_close_on_hylo(ctx: Context<CloseOnHylo>) -> Result<()> {
         &mut ctx.accounts.pool,
         &ctx.accounts.short,
         if had_debt { &ra[hylo::SWAP_ACCOUNTS..] } else { ra },
-        was_scarce,
     )
 }
 

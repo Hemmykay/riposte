@@ -8,7 +8,7 @@ use super::{pay_from_vault, pay_into_vault};
 use crate::constants::*;
 use crate::error::ShortsError;
 use crate::hylo::{self, ceil_div};
-use crate::math::{debt_cut_room, debt_room, pot_cap_e4, refresh_short, short_view};
+use crate::math::{debt_cut_room, debt_room, lev_after, nav_debt, pot_cap_e4, refresh_short, route_price_at, short_view, spendable};
 use crate::fees::FEE_SCALE;
 use crate::state::*;
 
@@ -134,6 +134,10 @@ pub struct Lend<'info> {
     pub usdc_oracle: UncheckedAccount<'info>,
     #[account(address = pool.xasset_mint)]
     pub xasset_mint: Box<Account<'info, Mint>>,
+    /// CHECK: the pool's live book, or the pool itself when it has none: its interest is charged up
+    /// to now before the claim is priced (`interest::accrue_book`, research/01 §102).
+    #[account(mut)]
+    pub book: UncheckedAccount<'info>,
 }
 
 
@@ -234,12 +238,61 @@ fn take_fee(amount: u64, fee_e5: u64) -> Result<(u64, u64)> {
     Ok((net, fee))
 }
 
+/// Starts a new day's count when the day has changed.
+fn roll_day(pool: &mut Pool, now: i64) {
+    let day = now.div_euclid(86_400);
+    if pool.redeem_day != day {
+        pool.redeem_day = day;
+        pool.redeem_used = 0;
+    }
+}
+
+/// The daily allowance for yxSOL leaving as xAsset (owner, research/01 §103), as Hylo caps its
+/// redemptions per day. In one day lenders may take the larger of the admin's cap and the idle
+/// xAsset over what the buy route needs to walk the book from its outer bound back to its edge
+/// (the hold: the book's debt times trigger/outer less one). So xAsset over the hold always
+/// leaves freely, and the hold itself is drawn into only up to the cap. Every withdrawal counts
+/// against the day and every xAsset lent gives room back. 0 = no cap.
+fn draw_allowance(pool: &mut Pool, gross: u64, nav: u128, now: i64) -> Result<()> {
+    roll_day(pool, now);
+    if pool.redeem_cap == 0 {
+        return Ok(());
+    }
+    let p = pool.params;
+    let hold = pool.debt as u128 * (p.buy_trigger_lev_e4 - p.buy_outer_lev_e4) as u128 / p.buy_outer_lev_e4.max(1) as u128;
+    let free = (pool.idle as u128).saturating_sub(hold);
+    let used = pool.redeem_used as u128 + gross as u128 * nav / E9;
+    require!(gross as u128 <= free || used <= pool.redeem_cap as u128, ShortsError::RedeemCap);
+    pool.redeem_used = used.min(u64::MAX as u128) as u64;
+    Ok(())
+}
+
+/// Whether `gross` xAsset could leave the vault now: idle holds it and the daily allowance takes it.
+/// The same test as `withdraw_lend` makes, without spending anything.
+fn xasset_can_leave(pool: &Pool, gross: u64, nav: u128, now: i64) -> bool {
+    if gross > pool.idle {
+        return false;
+    }
+    let mut p = pool.clone();
+    draw_allowance(&mut p, gross, nav, now).is_ok()
+}
+
+fn refill_allowance(pool: &mut Pool, xasset: u64, nav: u128, now: i64) {
+    roll_day(pool, now);
+    pool.redeem_used = pool.redeem_used.saturating_sub((xasset as u128 * nav / E9).min(u64::MAX as u128) as u64);
+}
+
 /// Lenders keep an xAsset claim. Lending xAsset is free, as minting hyUSD with USDC is on Hylo
 /// (fees.rs, research/01 §92).
 pub fn handle_lend(ctx: Context<Lend>, amount: u64) -> Result<()> {
     require!(amount > 0, ShortsError::AmountTooSmall);
     require!(!ctx.accounts.pool.lending_paused, ShortsError::Paused);
     require_harvested(&ctx.accounts.pool, &ctx.accounts.hylo_state)?;
+    {
+        let a = &ctx.accounts;
+        let (pool_key, book, hs, or, uo, supply) = (a.pool.key(), a.book.to_account_info(), a.hylo_state.to_account_info(), a.oracle.to_account_info(), a.usdc_oracle.to_account_info(), a.xasset_mint.supply);
+        crate::interest::accrue_book(&mut ctx.accounts.pool, pool_key, &book, &hs, &or, &uo, supply, &Clock::get()?)?;
+    }
     let (credited, fee) = take_fee(amount, crate::fees::BUFFER_MINT_FEE)?;
     let (nav_lo, nav_hi) = pot_navs(&ctx.accounts.pool, &ctx.accounts.hylo_state, &ctx.accounts.oracle, &ctx.accounts.usdc_oracle, ctx.accounts.xasset_mint.supply)?;
     vest_if_due(&mut ctx.accounts.pool, nav_hi, Clock::get()?.epoch);
@@ -259,6 +312,7 @@ pub fn handle_lend(ctx: Context<Lend>, amount: u64) -> Result<()> {
     pool.lent = pool.lent.checked_add(claim).ok_or(ShortsError::Math)?;
     pool.idle = pool.idle.checked_add(credited).ok_or(ShortsError::Math)?;
     pool.fee_xasset = pool.fee_xasset.checked_add(fee).ok_or(ShortsError::Math)?;
+    refill_allowance(pool, credited, nav_hi, Clock::get()?.unix_timestamp);
     msg!("XS lend amount={} credited={} fee={} lent={} idle={}", amount, claim, fee, pool.lent, pool.idle);
     Ok(())
 }
@@ -293,6 +347,10 @@ pub struct WithdrawLend<'info> {
     pub usdc_oracle: UncheckedAccount<'info>,
     #[account(address = pool.xasset_mint)]
     pub xasset_mint: Box<Account<'info, Mint>>,
+    /// CHECK: the pool's live book, or the pool itself when it has none: its interest is charged up
+    /// to now before the claim is priced (`interest::accrue_book`, research/01 §102).
+    #[account(mut)]
+    pub book: UncheckedAccount<'info>,
 }
 
 /// Scaffold: a lender takes back idle xAsset only. In the design, an exit past
@@ -304,11 +362,17 @@ pub struct WithdrawLend<'info> {
 pub fn handle_withdraw_lend(ctx: Context<WithdrawLend>, amount: u64) -> Result<()> {
     require!(amount > 0 && amount <= ctx.accounts.lender.amount, ShortsError::AmountTooSmall);
     require_harvested(&ctx.accounts.pool, &ctx.accounts.hylo_state)?;
+    {
+        let a = &ctx.accounts;
+        let (pool_key, book, hs, or, uo, supply) = (a.pool.key(), a.book.to_account_info(), a.hylo_state.to_account_info(), a.oracle.to_account_info(), a.usdc_oracle.to_account_info(), a.xasset_mint.supply);
+        crate::interest::accrue_book(&mut ctx.accounts.pool, pool_key, &book, &hs, &or, &uo, supply, &Clock::get()?)?;
+    }
     let (_, nav) = pot_navs(&ctx.accounts.pool, &ctx.accounts.hylo_state, &ctx.accounts.oracle, &ctx.accounts.usdc_oracle, ctx.accounts.xasset_mint.supply)?;
     vest_if_due(&mut ctx.accounts.pool, nav, Clock::get()?.epoch);
     let gross = u64::try_from(amount as u128 * exit_e12(&ctx.accounts.pool, nav) / E12)
         .map_err(|_| ShortsError::Math)?;
     require!(gross <= ctx.accounts.pool.idle, ShortsError::NotEnoughIdle);
+    draw_allowance(&mut ctx.accounts.pool, gross, nav, Clock::get()?.unix_timestamp)?;
     // The Earn Pool's fee plus the buffer's redeem fee, 0.3% flat, as Hylo charges to go from eHYUSD
     // to USDC (fees.rs, research/01 §92). Scarce idle xAsset no longer adds 8%: Hylo's USDC buffer
     // pays out at its flat fee while it holds USDC, and so does ours while it holds xAsset.
@@ -346,7 +410,8 @@ pub struct LendStable<'info> {
     pub lender: Box<Account<'info, Lender>>,
     /// The short that wants dollars: its buy route is open. The hyUSD becomes that short's reserve
     /// and this lender is owed the xSOL the short takes on, so no xSOL leaves the vault.
-    #[account(mut, has_one = pool)]
+    /// Only the live book, so its interest is the one charged first (research/01 §102).
+    #[account(mut, has_one = pool, address = pool.book)]
     pub short: Box<Account<'info, Short>>,
     #[account(mut, token::mint = pool.stable_mint, token::authority = owner)]
     pub owner_stable: Box<Account<'info, TokenAccount>>,
@@ -387,6 +452,8 @@ pub fn handle_lend_stable(ctx: Context<LendStable>, amount: u64) -> Result<()> {
     let h = hylo::load_in(&ctx.accounts.hylo_state, &ctx.accounts.oracle, &ctx.accounts.usdc_oracle, ctx.accounts.pool.stable_mint, ctx.accounts.xasset_mint.supply, &clock)?;
     let params = ctx.accounts.pool.params;
     require_harvested(&ctx.accounts.pool, &ctx.accounts.hylo_state)?;
+    // The book's interest up to now, so the claim is priced with it (research/01 §102).
+    crate::interest::accrue(&mut ctx.accounts.pool, &mut ctx.accounts.short, &h, now)?;
 
     let short = &mut ctx.accounts.short;
     require!(!short.closing, ShortsError::DoorShut);
@@ -395,9 +462,10 @@ pub fn handle_lend_stable(ctx: Context<LendStable>, amount: u64) -> Result<()> {
 
     // Hylo's mint fee at the book's ratio before this money (fees.rs, research/01 §92), to the
     // protocol. The lender takes on xAsset exposure, so pays the upper-bound NAV, as a Hylo mint does.
-    let fee_e5 = crate::fees::usdc_lend_fee(v.lev_e4).ok_or(ShortsError::DoorShut)?;
+    let fee_e5 = crate::fees::usdc_lend_fee(v.lev_e4, &params).ok_or(ShortsError::DoorShut)?;
     let price = h.nav_hi.max(1);
-    let want = debt_room(&v, &h, params.target_lev_e4 as i128, price);
+    // Up to the buy trigger only: USDC never moves the book inside the neutral range (research/01 §173).
+    let want = debt_room(&v, &h, params.buy_trigger_lev_e4 as i128, price);
     let (net, _) = crate::fees::take_fee_e5(amount, fee_e5);
     let mut x = (net as u128 * E9 / price).min(want);
     // What the lender pays: the xAsset's value plus the fee on the whole, no more than `amount`.
@@ -491,21 +559,44 @@ pub fn handle_withdraw_stable(ctx: Context<WithdrawStable>, amount: u64) -> Resu
     let now = clock.unix_timestamp;
     let h = hylo::load_in(&ctx.accounts.hylo_state, &ctx.accounts.oracle, &ctx.accounts.usdc_oracle, ctx.accounts.pool.stable_mint, ctx.accounts.xasset_mint.supply, &clock)?;
     let params = ctx.accounts.pool.params;
+    // The book's interest up to now, before the vest and the claim's value (research/01 §102).
+    crate::interest::accrue(&mut ctx.accounts.pool, &mut ctx.accounts.short, &h, now)?;
     vest_if_due(&mut ctx.accounts.pool, h.nav_hi, clock.epoch);
     let x = u64::try_from(amount as u128 * exit_e12(&ctx.accounts.pool, h.nav_hi) / E12).map_err(|_| ShortsError::Math)?;
     require!(x > 0, ShortsError::AmountTooSmall);
+    // Inside the neutral range only SOL's price and rxSOL trades move the book (owner, research/01 §176):
+    // this exit takes the book down only to its sell trigger. Further, to the target, only when the claim
+    // can't leave as xAsset (idle short or the day's allowance spent), the one way left to pay the lender.
+    let floor_e4 = if xasset_can_leave(&ctx.accounts.pool, x, h.nav_hi, now) { params.sell_trigger_lev_e4 } else { params.target_lev_e4 };
 
     let short = &mut ctx.accounts.short;
     require!(!short.closing, ShortsError::DoorShut);
     let v = short_view(short.reserve, short.debt, &h);
     refresh_short(short, &v, &params, now);
-    let fee_e5 = crate::fees::usdc_exit_fee(v.lev_e4).ok_or(ShortsError::DoorShut)?;
-    let price = h.nav_lo.max(1);
-    let room = debt_cut_room(&v, &h, params.target_lev_e4 as i128, price).min(short.debt as u128);
+    let mut fee_e5 = crate::fees::usdc_exit_fee(v.lev_e4).ok_or(ShortsError::DoorShut)?;
+    let room = debt_cut_room(&v, &h, floor_e4 as i128, h.nav_lo.max(1)).min(short.debt as u128);
     require!(x as u128 <= room, ShortsError::DoorShut);
+    // An exit that leaves the book still over its sell trigger is a fill of the sell route: the
+    // lender gives up xAsset the book owes and is paid in its USDC (owner, research/01 §107). It
+    // gets that route's own bid at the leverage it leaves the book at and pays no fee, so lenders
+    // fill the route first and nobody has to find xAsset on the market. Like every rebalance it
+    // settles at NAV for the book, and the bid's distance from NAV is the remaining lenders' gain
+    // or loss. Under the trigger it is the plain exit: the lower NAV less the fee.
+    let left_at = lev_after(&v, &h, -(x as i128));
+    let routed = short.banded && !short.trim && left_at > params.sell_trigger_lev_e4 as u128;
+    let (price, bps) = if routed {
+        fee_e5 = 0;
+        let rp = route_price_at(SIDE_SELL, short, left_at, &h, &params);
+        (rp.own.max(1), rp.bps)
+    } else {
+        (h.nav_lo.max(1), 0)
+    };
     let value = u64::try_from(x as u128 * price / E9).map_err(|_| ShortsError::Math)?;
-    require!(value <= short.reserve, ShortsError::DoorShut);
-    let (paid, fee) = take_fee(value, fee_e5)?;
+    require!(value <= spendable(short.reserve), ShortsError::DoorShut);
+    let (paid, fee) = if routed { (value, 0) } else { take_fee(value, fee_e5)? };
+    // Debt the book is rid of: the claim's xAsset at the plain exit, or what the USDC it paid is
+    // worth at NAV when the exit filled the route.
+    let repaid = if routed { (nav_debt(value as u128, h.nav_mid, false).min(short.debt as u128)) as u64 } else { x };
 
     pay_from_vault(
         ctx.accounts.pool.key(),
@@ -517,18 +608,18 @@ pub fn handle_withdraw_stable(ctx: Context<WithdrawStable>, amount: u64) -> Resu
     )?;
 
     let short = &mut ctx.accounts.short;
-    short.debt -= x;
+    short.debt -= repaid;
     short.reserve -= value;
     let after = short_view(short.reserve, short.debt, &h);
     refresh_short(short, &after, &params, now);
-    let lev_after = after.lev_e4.min(99_999_999);
+    let lev_now = after.lev_e4.min(99_999_999);
     ctx.accounts.lender.amount -= amount;
     let pool = &mut ctx.accounts.pool;
     pool.lent -= amount;
-    pool.debt = pool.debt.checked_sub(x).ok_or(ShortsError::Math)?;
+    pool.debt = pool.debt.checked_sub(repaid).ok_or(ShortsError::Math)?;
     pool.reserve = pool.reserve.checked_sub(value).ok_or(ShortsError::Math)?;
     crate::fees::book_protocol(pool, fee)?;
-    msg!("XS withdraw_stable amount={} xasset={} stable={} received={} fee={} fee_e5={} lev_e4={} lent={}", amount, x, value, paid, fee, fee_e5, lev_after, pool.lent);
+    msg!("XS withdraw_stable amount={} xasset={} stable={} received={} fee={} fee_e5={} lev_e4={} lent={} bps={} repaid={}", amount, x, value, paid, fee, fee_e5, lev_now, pool.lent, bps, repaid);
     Ok(())
 }
 

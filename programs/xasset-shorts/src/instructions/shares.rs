@@ -6,18 +6,16 @@
 //!              over the book's, and nothing trades unless that takes it under the buy trigger.
 //!   take out   a holder takes shares out at once, at the book's value, less only the closing fee.
 //!              The book's leverage rises, and nothing trades unless that takes it over the sell trigger.
-//!   Out of band: a trade that pushes the book past a band edge pays the route's last price on the
-//!              debt it pushed past (beyond what was already past). The routes bring the book back
-//!              to that edge; while it is banded they settle at NAV and the spread is the lenders'
-//!              (research/01 §35), so the charge is theirs. An instant sale may not leave the book over
-//!              the sell route's outer bound: a bigger seller sells in parts.
+//!   Out of band: a trade that pushes the book past a band edge pays nothing extra (research/01
+//!              §134). The routes bring the book back to that edge, settled at NAV against the
+//!              lenders, as Hylo's rebalances settle against its pool. A buy pays its opening fee
+//!              and a sale the fee of the worse of its zones before and after (research/01 §131),
+//!              all of it the protocol's, as Hylo's mint and redeem fees go to its fee vault.
 //!   list       a holder offers shares at a price; they leave the holder's stake while listed.
 //!   buy        anyone buys listed shares, paying the seller directly. Nothing in the pool moves.
 //!   cancel     the seller takes the unsold shares back.
 //!
-//! The out-of-band charge is the only way these touch the lenders: the routes' rebalances settle
-//! against them, so the spread a holder's own trade causes is paid to them up front. The first
-//! deposit pays the same charge (shorts.rs, research/01 §95).
+//! These do not touch the lenders: only the routes' rebalances settle against them.
 
 use anchor_lang::prelude::*;
 use anchor_lang::AccountsClose;
@@ -27,24 +25,9 @@ use super::earn::pull_hyusd;
 use super::{pay_from_vault, pay_into_vault};
 use crate::constants::*;
 use crate::error::ShortsError;
-use crate::hylo::{self, ceil_div, HyloView};
+use crate::hylo::{self, ceil_div};
 use crate::math::{refresh_short, short_view, ShortView};
 use crate::state::*;
-
-/// Debt, valued at NAV, that puts `equity` at leverage `lev_e4` on SOL: equity × lev / L.
-fn debt_at(equity: u128, lev_e4: u32, h: &HyloView) -> u128 {
-    equity * lev_e4 as u128 / h.lev_e4.max(1)
-}
-
-/// Where the out-of-band charge goes: the lenders while the book is banded (its routes settle at
-/// NAV against them), otherwise it stays in the book, whose own route trades pay the spread.
-fn book_charge(pool: &mut Pool, banded: bool, charge: u64) -> Result<u64> {
-    if banded && charge > 0 {
-        crate::fees::book_lenders(pool, charge)?;
-        return Ok(charge);
-    }
-    Ok(0)
-}
 
 fn equity_of(v: &ShortView) -> Result<u128> {
     require!(v.equity > 0, ShortsError::ShortClosing);
@@ -111,25 +94,22 @@ pub fn handle_add_to_short(ctx: Context<AddToShort>, amount: u64) -> Result<()> 
     let h = hylo::load_in(&ctx.accounts.hylo_state, &ctx.accounts.oracle, &ctx.accounts.usdc_oracle, ctx.accounts.pool.stable_mint, ctx.accounts.xasset_mint.supply, &clock)?;
     let params = ctx.accounts.pool.params;
 
-    // The protocol's opening fee, and the lenders' while xAsset is scarce (fees.rs), come off first.
     // The borrow rate up to now is the book's holders' before this money joins (interest.rs).
     crate::interest::accrue(&mut ctx.accounts.pool, &mut ctx.accounts.short, &h, now)?;
-    let (protocol_fee, lender_fee) = crate::fees::open_fees(&ctx.accounts.pool, amount);
-    let net = amount - protocol_fee - lender_fee;
     let short = &ctx.accounts.short;
     let v = short_view(short.reserve, short.debt, &h);
     let equity = equity_of(&v)?;
-    // Out of band: the debt this money leaves the book short of at the buy trigger, beyond what it
-    // already lacked, is sold on the buy route at its last price. That spread is this money's.
-    let edge = params.buy_trigger_lev_e4;
-    let lack_before = debt_at(equity, edge, &h).saturating_sub(v.debt_value);
-    let lack_after = debt_at(equity + net as u128, edge, &h).saturating_sub(v.debt_value);
-    let fee = ((lack_after - lack_before.min(lack_after)) * params.buy_end_bps.unsigned_abs() as u128 / E4).min(net as u128 / 2);
+    // The protocol's opening fee comes off first, by the zone this money leaves the book in
+    // (fees.rs): 0.50%, 0.25% past the sell trigger, nothing past the outer bound.
+    let lev_after = h.lev_e4 * v.debt_value / (equity + amount as u128);
+    let protocol_fee = crate::fees::open_fee(amount, lev_after, &params);
+    let net = amount - protocol_fee;
+    // No out-of-band charge (research/01 §134): the opening fee is all a buy pays.
+    let fee = 0u128;
     // rxSOL is minted at the book's value at the lower NAV bound: never more than the dollars paid in.
     let equity_buy = equity_at(short.reserve, short.debt, h.nav_lo, false)?;
     let shares = u64::try_from((net as u128 - fee) * short.shares as u128 / equity_buy).map_err(|_| ShortsError::Math)?;
     require!(shares > 0, ShortsError::AmountTooSmall);
-    let banded = short.banded;
 
     pay_into_vault(
         ctx.accounts.holder.to_account_info(),
@@ -147,9 +127,7 @@ pub fn handle_add_to_short(ctx: Context<AddToShort>, amount: u64) -> Result<()> 
     stake.shares = stake.shares.checked_add(shares).ok_or(ShortsError::Math)?;
     stake.paid = stake.paid.checked_add(amount).ok_or(ShortsError::Math)?;
 
-    // The charge goes to the lenders while the book is banded; otherwise it stays in the book.
-    let to_lenders = book_charge(&mut ctx.accounts.pool, banded, fee as u64)?;
-    let into_book = net - to_lenders;
+    let into_book = net;
     let short = &mut ctx.accounts.short;
     short.reserve = short.reserve.checked_add(into_book).ok_or(ShortsError::Math)?;
     short.deposited = short.deposited.checked_add(amount).ok_or(ShortsError::Math)?;
@@ -160,15 +138,13 @@ pub fn handle_add_to_short(ctx: Context<AddToShort>, amount: u64) -> Result<()> 
     let pool = &mut ctx.accounts.pool;
     pool.reserve = pool.reserve.checked_add(into_book).ok_or(ShortsError::Math)?;
     crate::fees::book_protocol(pool, protocol_fee)?;
-    crate::fees::book_lenders(pool, lender_fee)?;
     msg!(
-        "XS add id={} holder={} amount={} fee={} protocol_fee={} lender_fee={} shares={} total_shares={} value_e9={}",
+        "XS add id={} holder={} amount={} fee={} protocol_fee={} lender_fee=0 shares={} total_shares={} value_e9={}",
         short.id,
         ctx.accounts.holder.key(),
         amount,
         fee,
         protocol_fee,
-        lender_fee,
         shares,
         short.shares,
         equity * E9 / (short.shares - shares).max(1) as u128
@@ -230,24 +206,28 @@ pub fn handle_take_out(ctx: Context<TakeOut>, shares: u64) -> Result<()> {
     let equity_sell = equity_at(short.reserve, short.debt, h.nav_hi, true)?.min(equity);
     let value = equity_sell * shares as u128 / short.shares as u128;
     // What is left has the same debt and less equity, so the book's leverage rises (research/01 §46).
-    // An instant sale may not leave it over the sell route's outer bound: sell in parts.
+    // A sale that leaves it past the sell trigger pays the stress fee of that zone, 4% and then 8%
+    // past the outer bound, as redeeming xSOL costs on Hylo (fees.rs, research/01 §103). The fee is
+    // the brake; no sale is refused for its size.
     let left = equity - value;
-    require!(
-        v.debt_value == 0 || v.debt_value * h.lev_e4.max(1) <= left * params.sell_outer_lev_e4 as u128,
-        ShortsError::SellInParts
-    );
-    // Out of band: the debt this sale leaves over the sell trigger, beyond what was already over it,
-    // is bought back on the sell route at its last price. That spread is this sale's.
-    let edge = params.sell_trigger_lev_e4;
-    let over_before = v.debt_value.saturating_sub(debt_at(equity, edge, &h));
-    let over_after = v.debt_value.saturating_sub(debt_at(left, edge, &h));
-    let fee = ((over_after - over_before.min(over_after)) * params.sell_end_bps.max(0) as u128 / E4).min(value / 2);
-    let banded = short.banded;
-    let gross = u64::try_from(value - fee).map_err(|_| ShortsError::Math)?;
+    let lev_after = if v.debt_value == 0 {
+        0
+    } else if left == 0 {
+        u128::MAX
+    } else {
+        h.lev_e4 * v.debt_value / left
+    };
+    let gross = u64::try_from(value).map_err(|_| ShortsError::Math)?;
     require!(gross > 0, ShortsError::AmountTooSmall);
-    // The protocol's closing fee (fees.rs) stays in the pool.
-    let close_fee = crate::fees::close_fee(&ctx.accounts.pool, gross).min(gross);
-    let leaves = gross - close_fee;
+    // The closing fee (fees.rs), by the worse of the book's zone before and after this sale, as Hylo
+    // prices a redemption (research/01 §131). The seller pays that and nothing more, all of it the
+    // protocol's (research/01 §134); nothing goes to the lenders or stays in the book.
+    let lev_before = if equity == 0 { u128::MAX } else { h.lev_e4 * v.debt_value / equity };
+    let zone_fee = crate::fees::close_fee(gross, lev_before.max(lev_after), &params);
+    let fee = 0u64;
+    let close_fee = zone_fee;
+    let book_fee = 0u64;
+    let leaves = gross - zone_fee;
 
     let pool_key = ctx.accounts.pool.key();
     let bump = ctx.accounts.pool.vault_auth_bump;
@@ -280,19 +260,16 @@ pub fn handle_take_out(ctx: Context<TakeOut>, shares: u64) -> Result<()> {
     let before_shares = short.shares;
     short.deposited -= (short.deposited as u128 * shares as u128 / before_shares as u128) as u64;
     short.shares -= shares;
-    // The charge leaves the book for the lenders while it is banded; otherwise it stays in the book.
-    let to_lenders = if banded { fee as u64 } else { 0 };
-    let out = gross.checked_add(to_lenders).ok_or(ShortsError::Math)?;
+    let out = leaves.checked_add(close_fee).ok_or(ShortsError::Math)?;
     short.reserve = short.reserve.checked_sub(out).ok_or(ShortsError::Math)?;
     // No trim back to the target: the sell route acts only if the book is now over its trigger.
     let after = short_view(short.reserve, short.debt, &h);
     refresh_short(short, &after, &params, now);
     let pool = &mut ctx.accounts.pool;
     pool.reserve = pool.reserve.checked_sub(out).ok_or(ShortsError::Math)?;
-    book_charge(pool, banded, to_lenders)?;
     crate::fees::book_protocol(pool, close_fee)?;
     msg!(
-        "XS take_out id={} holder={} shares={} value={} fee={} close_fee={} earn_cost={} payout={} paid={} total_shares={}",
+        "XS take_out id={} holder={} shares={} value={} fee={} close_fee={} earn_cost={} payout={} paid={} total_shares={} book_fee={}",
         ctx.accounts.short.id,
         ctx.accounts.holder.key(),
         shares,
@@ -302,7 +279,8 @@ pub fn handle_take_out(ctx: Context<TakeOut>, shares: u64) -> Result<()> {
         cost,
         payout,
         paid_out,
-        ctx.accounts.short.shares
+        ctx.accounts.short.shares,
+        book_fee
     );
     Ok(())
 }

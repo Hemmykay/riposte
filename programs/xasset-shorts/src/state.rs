@@ -22,15 +22,18 @@ pub struct Params {
     pub buy_trigger_lev_e4: u32,
     /// Sell route pays its full premium at this leverage. 60_000 = 6x, Hylo's 120% edge.
     pub sell_outer_lev_e4: u32,
-    /// Sell route bid against NAV, in bps, from first to last. -100 then +150.
+    /// Sell route bid against NAV, in bps, at the sell trigger and at the outer bound. -10 then
+    /// +110 (research/13 §5): 10 bps in the pool's favour at the edge, as Hylo opens its own.
     pub sell_start_bps: i16,
     pub sell_end_bps: i16,
-    /// Buy route ask against NAV, in bps, from first to last. +95 then -130.
+    /// Buy route ask against NAV, in bps, at the buy trigger and at the outer bound. +10 then -10.
     pub buy_start_bps: i16,
     pub buy_end_bps: i16,
-    /// Not used: a route's price comes from the short's leverage between the bounds,
-    /// not from a clock (research/01 §20). Kept so the account layout does not move.
-    pub ramp_secs: u32,
+    /// The sell route's knee: its bid at this leverage, between the trigger and the outer bound.
+    /// 5_000 = 5.000x (3 decimals, to fit the slot the unused `ramp_secs` held) and +20 bps:
+    /// Hylo's own slope up to 5x, then the last stretch up to what minting xSOL costs. 0 = no knee.
+    pub sell_knee_lev_e3: u16,
+    pub sell_knee_bps: i16,
     /// Buy route pays its full discount at this leverage. 23_333 = 2.333x, Hylo's 175% edge.
     pub buy_outer_lev_e4: u32,
 }
@@ -46,6 +49,11 @@ impl Params {
             && self.sell_start_bps <= self.sell_end_bps
             && self.buy_start_bps >= self.buy_end_bps
             && bps.iter().all(|b| (-2_000..=2_000).contains(b))
+            && (self.sell_knee_lev_e3 == 0
+                || (self.sell_knee_lev_e3 as u32 * 10 > self.sell_trigger_lev_e4
+                    && (self.sell_knee_lev_e3 as u32 * 10) < self.sell_outer_lev_e4
+                    && self.sell_start_bps <= self.sell_knee_bps
+                    && self.sell_knee_bps <= self.sell_end_bps))
             // A fill aims 0.1% inside the edge it crossed (math::aim_e4); that aim must stay inside the band.
             && self.buy_trigger_lev_e4 + self.buy_trigger_lev_e4 / 1_000 < self.target_lev_e4
             && self.sell_trigger_lev_e4 - self.sell_trigger_lev_e4 / 1_000 > self.target_lev_e4
@@ -155,6 +163,14 @@ pub struct Pool {
     /// full value now, so yield earned since the last vest stays with the lenders who remain until
     /// the next one, and a loss counts at once. A new claim pays the full value, pending yield included.
     pub vested_e12: u64,
+    // The daily allowance for yxSOL leaving as xAsset (research/01 §103), as Hylo caps redemptions.
+    /// Most USDC value of xAsset that may leave in one day when idle xAsset is short: 0 = no cap.
+    /// In a day lenders may take max(this, idle xAsset over what the buy route needs).
+    pub redeem_cap: u64,
+    /// The day (unix time / 86,400) `redeem_used` counts for.
+    pub redeem_day: i64,
+    /// USDC value of xAsset withdrawn this day, less what was lent in.
+    pub redeem_used: u64,
 }
 
 #[account]

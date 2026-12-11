@@ -204,6 +204,8 @@ pub fn handle_rebalance_on_hylo(ctx: Context<RebalanceOnHylo>, max_amount: u64) 
         pool.reserve = pool.reserve.checked_add(received).ok_or(ShortsError::Math)?;
         (sold, received, owed, lenders_xasset(owed as i128, -(sold as i128)))
     };
+    // When it settled at NAV, Hylo's price is the lenders' gain or loss, in yxSOL's withdrawal value now (research/01 §124).
+    crate::fees::vest_at_once(pool, lenders);
     let after = short_view(short.reserve, short.debt, &h);
     refresh_short(short, &after, &params, now);
 

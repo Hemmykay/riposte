@@ -4,7 +4,7 @@
 //! pot into xAsset for lenders, as it did the Earn Pool's yield. The protocol keeps
 //! `HARVEST_FEE_BPS` of it, as it kept of each Earn harvest.
 //!
-//! Each pool has its own base rate (xSOL 4%, an xBTC pool could be 5–6%). On top of it sits Hylo's
+//! Each pool has its own base rate (xSOL 5%, an xBTC pool could be 5–6%). On top of it sits Hylo's
 //! multiplier, mirrored (docs.hylo.so, Hylo Equations, "Borrow Rate Curve"): Hylo keys it on its
 //! collateral ratio, we key it on the book's leverage on SOL, and the band's edges are Hylo's
 //! points in leverage terms (L = CR / (CR - 1)):
@@ -26,8 +26,9 @@ use crate::state::*;
 pub const YEAR_SECS: u128 = 31_536_000;
 /// Highest rate the base times the ceiling may reach: 100% a year.
 pub const MAX_BORROW_RATE_BPS: u32 = 10_000;
-/// The first base rate for the xSOL pool, 4% a year, and the multiplier's ceiling, 2x (Hylo's today).
-pub const START_RATE_BASE_BPS: u32 = 400;
+/// The first base rate for the xSOL pool, 5% a year (owner, research/01 §129; was 4%), and the
+/// multiplier's ceiling, 2x (Hylo's today).
+pub const START_RATE_BASE_BPS: u32 = 500;
 pub const START_RATE_MULT_BPS: u32 = 20_000;
 /// The ceiling may be set from 1x to 5x, as Hylo allows.
 pub const MAX_RATE_MULT_BPS: u32 = 50_000;
@@ -87,4 +88,38 @@ pub fn accrue(pool: &mut Pool, short: &mut Short, h: &HyloView, now: i64) -> Res
     pool.interest_paid = pool.interest_paid.checked_add(due).ok_or(ShortsError::Math)?;
     msg!("XS accrue id={} due={} rate_bps={} lev_e4={} secs={} debt_value={}", short.id, due, rate, v.lev_e4, now - since, v.debt_value);
     Ok(due)
+}
+
+/// Charges the pool's live book its borrow rate up to this second before a lender's door prices a
+/// claim, so a yxSOL bought or paid now counts the interest earned so far and a lender who joins
+/// mid-epoch pays for it (research/01 §102). `book` is the pool's book, or the pool itself when it
+/// has none. Hylo is read only when there is a book.
+pub fn accrue_book(
+    pool: &mut Pool,
+    pool_key: Pubkey,
+    book: &AccountInfo,
+    hylo_state: &AccountInfo,
+    oracle: &AccountInfo,
+    usdc_oracle: &AccountInfo,
+    supply: u64,
+    clock: &Clock,
+) -> Result<()> {
+    if pool.book == Pubkey::default() {
+        require_keys_eq!(book.key(), pool_key, ShortsError::NotTheBook);
+        return Ok(());
+    }
+    require_keys_eq!(book.key(), pool.book, ShortsError::NotTheBook);
+    require!(*book.owner == crate::ID && book.is_writable, ShortsError::NotTheBook);
+    let mut short = {
+        let data = book.try_borrow_data()?;
+        Short::try_deserialize(&mut &data[..])?
+    };
+    require_keys_eq!(short.pool, pool_key, ShortsError::NotTheBook);
+    let h = crate::hylo::load_in(hylo_state, oracle, usdc_oracle, pool.stable_mint, supply, clock)?;
+    if accrue(pool, &mut short, &h, clock.unix_timestamp)? > 0 {
+        let mut data = book.try_borrow_mut_data()?;
+        let mut w: &mut [u8] = &mut data[..];
+        short.try_serialize(&mut w)?;
+    }
+    Ok(())
 }

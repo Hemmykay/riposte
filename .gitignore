@@ -15,3 +15,17 @@ demo/out
 frontend-backup-pre-v3
 .env*
 *.log
+grafana/.secrets/
+
+# local tests, load and attack scripts, trader bots and their data: kept off the public repo
+backend/smoke.ts
+backend/stress.ts
+backend/stress-fork.ts
+backend/humans.ts
+demo/stress.ts
+demo/adversarial.ts
+demo/adversarial-earn.ts
+demo/probe-hylo.ts
+demo/race-close.ts
+demo/human-profiles.json
+grafana/

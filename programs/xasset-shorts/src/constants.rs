@@ -37,6 +37,10 @@ pub const EARN_POOL_PROGRAM_ID: Pubkey = pubkey!("HysTabVUfmQBFcmzu1ctRd1Y1fxd66
 pub const HARVEST_FEE_BPS: u128 = 500;
 /// The Earn Pool's price (hyUSD per sHYUSD) is kept at 12 decimals.
 pub const E12: u128 = 1_000_000_000_000;
+/// The most one fill or charge may lift a yxSOL's withdrawal value at once, in bps of it
+/// (research/01 §124). Under the cheapest way in and out (lend xAsset free, withdraw 0.3%), so a
+/// lender who joins just before a fill and leaves just after loses on it. Any more waits for the vest.
+pub const INSTANT_VEST_MAX_BPS: u128 = 10;
 /// Room a fill leaves in a short's reserve for Hylo's 0.1% Earn withdrawal fee and its rounding,
 /// so a short that spends its whole reserve can still pay the fee on the sHYUSD it sells.
 pub const EARN_COST_BPS: u128 = 10;

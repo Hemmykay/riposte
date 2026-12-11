@@ -171,7 +171,11 @@ pub mod xasset_shorts {
         instructions::admin::handle_set_controls(ctx, hylo_mode, shorts_paused, lending_paused, reserve_cap)
     }
 
-    pub fn set_borrow_rate(ctx: Context<AdminOnly>, base_bps: u32, mult_bps: u32) -> Result<()> {
+    pub fn set_redeem_cap(ctx: Context<AdminOnly>, cap: u64) -> Result<()> {
+        instructions::admin::handle_set_redeem_cap(ctx, cap)
+    }
+
+    pub fn set_borrow_rate(ctx: Context<SetBorrowRate>, base_bps: u32, mult_bps: u32) -> Result<()> {
         instructions::admin::handle_set_borrow_rate(ctx, base_bps, mult_bps)
     }
 

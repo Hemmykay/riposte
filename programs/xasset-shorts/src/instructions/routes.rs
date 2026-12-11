@@ -2,10 +2,13 @@
 //! the xAsset's NAV and anyone may fill it.
 //!
 //!   buy route   the short is under its band: the pool sells idle lender xAsset
-//!               for hyUSD at an ask that starts above NAV and walks down.
+//!               for USDC at an ask that is 10 bps over NAV at the edge and falls
+//!               to 10 bps under it at the outer bound.
 //!   sell route  the short is over its band or closing: the pool buys xAsset
-//!               back with the short's hyUSD at a bid that starts under NAV and
-//!               walks up.
+//!               back with the short's USDC at a bid that is 10 bps under NAV at
+//!               the edge and rises to 110 bps over it at the outer bound.
+//!   A fill trades at one price, read at the leverage it leaves the book at, as
+//!   Hylo prices its own rebalances (research/01 §102, 13 §5).
 //!   net         two shorts that need opposite trades swap debt at NAV, for free.
 //!
 //! Who pays the spread. Every rebalance settles at NAV: the book's debt moves by the
@@ -73,12 +76,12 @@ pub fn handle_fill_buy_route(ctx: Context<FillRoute>, max_xasset: u64, limit_pri
     refresh_short(short, &v, &params, now);
     let side = short.route_side;
     require!(side == SIDE_BUY, ShortsError::RouteClosed);
-    let rp = route_price(side, short, &v, &h, &params, now);
+    // One price for the whole fill, read at the leverage it leaves the book at (math::route_quote).
+    let (rp, x) = route_quote(side, short, &v, &h, &params, max_xasset, idle);
     require!(rp.price <= limit_price_e9 as u128, ShortsError::PriceLimit);
     // A rebalance is sized and booked at NAV: the short owes the hyUSD it gained, at NAV.
     // The ask's distance from NAV is the lenders' gain or loss.
     let rebalance = at_nav(short);
-    let x = route_fill(side, short, &v, &h, &params, rp.price, idle).min(max_xasset as u128);
     require!(x > 0, ShortsError::NothingToFill);
     let cost128 = ceil_div(x * rp.price, E9);
     let owed = if rebalance { nav_debt(cost128, h.nav_mid, true) } else { x };
@@ -110,6 +113,8 @@ pub fn handle_fill_buy_route(ctx: Context<FillRoute>, max_xasset: u64, limit_pri
     pool.idle -= x;
     pool.debt = pool.debt.checked_add(owed).ok_or(ShortsError::Math)?;
     pool.reserve = pool.reserve.checked_add(cost).ok_or(ShortsError::Math)?;
+    // The fill's gain or loss reaches yxSOL's withdrawal value now (research/01 §124).
+    crate::fees::vest_at_once(pool, lenders_xasset(owed as i128, -(x as i128)));
 
     msg!(
         "XS fill kind=buy_route xasset={} stable={} price_e9={} bps={} nav_e9={} debt={} lenders={}",
@@ -138,12 +143,12 @@ pub fn handle_fill_sell_route(ctx: Context<FillRoute>, max_xasset: u64, limit_pr
     refresh_short(short, &v, &params, now);
     let side = short.route_side;
     require!(side == SIDE_SELL, ShortsError::RouteClosed);
-    let rp = route_price(side, short, &v, &h, &params, now);
+    // One price for the whole fill, read at the leverage it leaves the book at (math::route_quote).
+    let (rp, x) = route_quote(side, short, &v, &h, &params, max_xasset, 0);
     require!(rp.price >= limit_price_e9 as u128, ShortsError::PriceLimit);
     // A rebalance repays debt worth, at NAV, the hyUSD the short spent.
     // The bid's distance from NAV is the lenders' gain or loss.
     let rebalance = at_nav(short);
-    let x = route_fill(side, short, &v, &h, &params, rp.price, 0).min(max_xasset as u128);
     require!(x > 0, ShortsError::NothingToFill);
     let pay128 = x * rp.price / E9;
     let repaid = if rebalance { nav_debt(pay128, h.nav_mid, false).min(short.debt as u128) } else { x };
@@ -186,6 +191,8 @@ pub fn handle_fill_sell_route(ctx: Context<FillRoute>, max_xasset: u64, limit_pr
     pool.idle = pool.idle.checked_add(x).ok_or(ShortsError::Math)?;
     pool.debt = pool.debt.checked_sub(repaid).ok_or(ShortsError::Math)?;
     pool.reserve = pool.reserve.checked_sub(pay).ok_or(ShortsError::Math)?;
+    // The fill's gain or loss reaches yxSOL's withdrawal value now (research/01 §124).
+    crate::fees::vest_at_once(pool, lenders_xasset(-(repaid as i128), x as i128));
 
     msg!(
         "XS fill kind=sell_route xasset={} stable={} price_e9={} bps={} nav_e9={} debt={} lenders={}",

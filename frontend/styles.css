@@ -144,12 +144,13 @@ h2{font-size:16px;font-weight:600;display:flex;align-items:center;gap:8px}
 .seg button{font-size:13px;padding:5px 10px;color:var(--muted)}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--ground)}
 .chartbox{position:relative;height:260px}
-.chartbox svg{position:absolute;inset:0 50px 20px 0;width:calc(100% - 50px);height:calc(100% - 20px);overflow:visible}
+.chartbox svg{position:absolute;inset:0 50px 20px 0;width:calc(100% - 50px);height:calc(100% - 20px);overflow:hidden}
 .chartbox .ylab{position:absolute;right:0;top:0;bottom:20px;width:46px;font-size:12px;color:var(--muted)}
 .chartbox .ylab span{position:absolute;left:0}
 .chartbox .xlab{position:absolute;left:0;right:50px;bottom:0;height:18px;font-size:12px;color:var(--muted)}
 .chartbox .xlab span{position:absolute;white-space:nowrap}
-.chartbox .hit{position:absolute;inset:0 50px 20px 0;cursor:crosshair}
+.chartbox .hit{position:absolute;inset:0 50px 20px 0;cursor:crosshair;touch-action:pan-y}
+.chartbox.panning .hit{cursor:grabbing}
 .chartbox .vline{position:absolute;top:0;bottom:0;width:1px;background:var(--ink);opacity:.5;pointer-events:none}
 .chartbox .pt{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--teal);border:2px solid var(--card);pointer-events:none}
 .chartbox .tipbox{position:absolute;z-index:3;background:var(--ink);color:var(--ground);padding:6px 9px;font-size:12.5px;white-space:nowrap;pointer-events:none;transform:translate(-50%,-130%)}
@@ -404,6 +405,7 @@ details.block .rows{margin-top:10px}
 .legend i{display:inline-block;width:10px;height:10px;margin-right:6px;vertical-align:-1px}
 .dotkey{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;vertical-align:-1px}
 .chartbox .dots,.chartbox .reflab{position:absolute;inset:0 50px 20px 0;pointer-events:none}
+.chartbox .dots{overflow:hidden}
 .chartbox .dots i{position:absolute;width:9px;height:9px;margin:-4.5px 0 0 -4.5px;border-radius:50%;border:1.5px solid var(--card);opacity:.9}
 .chartbox .reflab span{position:absolute;right:4px;font-size:11.5px;font-weight:600;white-space:nowrap}
 .chartbox .reflab.left span{right:auto;left:6px}
@@ -737,10 +739,12 @@ button.ybook:hover{background:var(--card)}
 .expo{padding:12px 14px}
 .expo span{font-size:12.5px}
 .expo b{display:inline-flex;align-items:center;gap:8px}
+.expo b.up{color:var(--profit)}.expo b.down{color:var(--loss)}
+.quote summary .cost.gain{color:var(--profit)}
 .cta{padding:15px 0}
-.quote{border:0;background:none;padding:0}
-.quote summary{display:none}
-.quote .rows{margin-top:0;padding-top:0;border-top:0;font-size:13.5px;gap:9px 12px}
+/* entered amount: the rate and cost line folds the five rows, as Hylo's ticket (research/01 §116) */
+.quote summary{font-size:14px}
+.quote .rows{font-size:13.5px;gap:9px 12px}
 .quote .rows dd.up{color:var(--profit)}.quote .rows dd.down{color:var(--loss)}
 .infonote{font-size:13px}
 /* the small cards under the trade card */
@@ -876,7 +880,9 @@ a.btn{text-decoration:none}
   [data-ref=tvlplot].chartbox{height:220px}
 }
 /* Lend: one amount box, then the chips, then what you receive on one line (board "Lend xSOL") */
-.trade.gold-accent .flipwrap,.trade.gold-accent [data-box=lrecv]{display:none}
+.trade.gold-accent .flipwrap,.trade.gold-accent:not(.wd) [data-box=lrecv],.trade.gold-accent.wd [data-ref=recv]{display:none}
+/* Withdraw: the second box is back, for the choice of xSOL or USDC (as the Sell ticket's) */
+.trade.gold-accent.wd .sellstack{gap:8px}
 /* Overview: the split bar, tags and trend lines as on the board */
 [data-ref=tvlbar] .splitbar{height:10px}
 [data-pane=overview] .assetcell .tag.soft{border:1px solid var(--line);background:none;color:var(--muted);margin-left:8px}
@@ -900,3 +906,38 @@ td .pc{display:block}
 .exlink:hover{color:var(--claret)}
 .exlink span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media (max-width:760px){.exlink{justify-content:flex-start}.exlink span{position:static;width:auto;height:auto;clip-path:none;font-size:13.5px;font-weight:600}}
+
+/* Trade settings (research/01 §136): slippage and priority fee, opened from the ticket's header. */
+.tsbtn{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 10px;border:1px solid var(--line);font-size:13px;font-weight:600;color:var(--ink);background:transparent;flex:none}
+.tsbtn:hover,.tsbtn[aria-expanded=true]{border-color:var(--ink)}
+.tspanel{border:1px solid var(--ink);background:var(--card);padding:14px;display:flex;flex-direction:column;gap:14px}
+.tspanel[hidden]{display:none}
+.tsrow{display:flex;flex-direction:column;gap:8px}
+.tsh{font-size:14px;font-weight:600}
+.tsseg{display:grid;gap:3px;padding:3px;background:var(--ground);border:1px solid var(--line)}
+.tsseg.four{grid-template-columns:repeat(4,1fr)}.tsseg.three{grid-template-columns:repeat(3,1fr)}
+.tsseg button{padding:8px 0;font-size:14px;font-weight:600;color:var(--muted);text-align:center}
+.tsseg button:hover{color:var(--ink)}
+.tsseg button[aria-checked=true]{background:var(--ink);color:var(--ground)}
+.tsbox{border:1px solid var(--line);background:var(--ground)}
+.tsbox .tsin{border:0;border-bottom:1px solid var(--line)}
+.tsbox .tsseg{border:0;background:transparent}
+.tsin{display:flex;align-items:center;gap:8px;background:var(--ground);border:1px solid var(--line);padding:9px 12px}
+.tsin[hidden]{display:none}
+.tsin:focus-within{border-color:var(--ink)}
+.tsin input{flex:1;min-width:0;border:0;background:transparent;font:inherit;font-size:15px;font-weight:600;color:var(--ink);outline:none}
+.tsin span{font-size:13px;color:var(--muted)}
+.tsaccept{display:flex;align-items:center;gap:10px;font-size:14px;cursor:pointer}
+.tsaccept input{width:18px;height:18px;margin:0;accent-color:var(--claret);flex:none}
+
+/* Chart tabs (research/01 §139): the tiles pick what the chart shows, as Hylo's. */
+.strip.chtabs>[role=tab]{cursor:pointer}
+.strip.chtabs>[aria-selected=true]{box-shadow:inset 0 -3px 0 var(--ink)}
+.strip.chtabs>[role=tab]:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
+.strip.chtabs span.lab{justify-content:space-between}
+.strip.chtabs span.lab>span.up,.strip.chtabs span.lab>span.down{margin-left:auto}
+@media (max-width:760px){
+  .strip.chtabs,.strip.chtabs.five,.strip.chtabs.three{display:flex;overflow-x:auto;scrollbar-width:none}
+  .strip.chtabs>[role=tab]{flex:0 0 auto;min-width:148px}
+}
+.strip.chtabs>.notab{cursor:default}

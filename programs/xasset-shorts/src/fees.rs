@@ -2,27 +2,36 @@
 //! into and out of a short, as Hylo charges to mint and redeem xSOL, plus the 5% cut of each
 //! Earn Pool harvest. The lender doors take Hylo's own hyUSD and eHYUSD fees, below.
 //!
-//! - Opening or adding: 30 bps of the hyUSD put in, to the protocol. While idle xAsset is scarce
-//!   (under a tenth of what is lent, the yxSOL doors' test), 50 bps more, to lenders: new debt
-//!   takes the xAsset they are short of.
-//! - Closing or taking out: 30 bps of the hyUSD paid out, to the protocol; 10 bps while scarce,
-//!   because a close hands xAsset back to the pool.
+//! rxSOL's fees follow the book's leverage after the trade, in three zones, as xSOL's follow
+//! Hylo's collateral ratio (research/01 §103; hylo.so/transparency?tab=config, 9 Dec):
+//!   zone                         buying rxSOL   selling rxSOL
+//!   up to the sell trigger       0.50%          0.50%
+//!   sell trigger to outer bound  0.25%          4%
+//!   over the outer bound         0%             8%
+//! Buying lowers the book's leverage, so it gets cheaper as leverage spikes; selling raises it,
+//! so it gets dearer. No fee depends on how much xAsset is idle: the borrow multiplier already
+//! pays lenders when more is needed (owner, research/01 §103).
+//!
+//! A selling fee is the protocol's, all of it, as Hylo's redeem fee goes to its fee vault (owner,
+//! research/01 §131; the even split with the book of §106 is withdrawn). The zone is the worse of the
+//! book's leverage before and after the sale, Hylo's rule. No out-of-band charge to lenders (research/01 §134).
 //! - Buying listed shares: 10 bps of the price, paid by the buyer, to the protocol.
 //!
-//! All of the protocol's income is the protocol's (`fee_hyusd`). There is no automatic lender
+//! The rest of the protocol's income is the protocol's (`fee_hyusd`). There is no automatic lender
 //! backstop (owner, research/01 §82): when a wiped short leaves debt, lenders carry it unless the
 //! admin chooses to cover it (`cover_loss`), as Hylo's Earn Pool depositors carry theirs.
 //! Route spreads still go to lenders and fillers, and the share fees stay in each short.
 
-use crate::constants::E4;
+use crate::constants::{E12, E4, INSTANT_VEST_MAX_BPS};
 use crate::error::ShortsError;
-use crate::state::Pool;
+use crate::state::{Params, Pool};
 use anchor_lang::prelude::*;
 
-pub const OPEN_FEE_BPS: u128 = 30;
-pub const OPEN_SCARCE_LENDER_BPS: u128 = 50;
-pub const CLOSE_FEE_BPS: u128 = 30;
-pub const CLOSE_FEE_SCARCE_BPS: u128 = 10;
+/// By zone: up to the sell trigger, from there to the outer bound, over the outer bound.
+// The normal level is 0.50% (owner, research/01 §135; 0.30% until then). The middle buy step
+// stays half of it, as Hylo's 1% / 0.5% / 0%.
+pub const OPEN_FEE_BPS: [u128; 3] = [50, 25, 0];
+pub const CLOSE_FEE_BPS: [u128; 3] = [50, 400, 800];
 pub const TRADE_FEE_BPS: u128 = 10;
 
 // ---- yxSOL's doors, priced as Hylo prices hyUSD and eHYUSD (owner, research/01 §90, §92) ----
@@ -32,7 +41,8 @@ pub const TRADE_FEE_BPS: u128 = 10;
 // (hylo-core/src/fees/curves.rs, live config read 7 Dec), keyed on the book's leverage turned
 // into Hylo's collateral ratio, CR = L / (L - 1), as the borrow multiplier is (interest.rs):
 //   lend xAsset    = mint hyUSD with USDC           flat 0%
-//   withdraw xAsset = Earn withdrawal + redeem hyUSD for USDC   0.1% + 0.2% flat, from idle only
+//   withdraw xAsset = Earn withdrawal                           0.1% flat, from idle only (owner,
+//                                                               01 §129: was 0.1% + 0.2%)
 //   lend USDC      = mint hyUSD with SOL            Hylo's mint curve, 0.800% at 150% (3x) to
 //                                                   0.605% at 170% (2.43x) and under; shut over 3x
 //   withdraw USDC  = Earn withdrawal + redeem hyUSD for SOL   0.1% + Hylo's redeem curve, 0% at
@@ -87,12 +97,16 @@ pub fn cr_e5(lev_e4: u128) -> u64 {
     (lev_e4 * FEE_SCALE as u128 / (lev_e4 - E4)).min(u64::MAX as u128) as u64
 }
 
-/// Fee to lend USDC (Hylo's mint fee curve), or None over the target, where Hylo's mint is shut.
-pub fn usdc_lend_fee(lev_e4: u128) -> Option<u64> {
-    let cr = cr_e5(lev_e4);
-    if cr < MINT_THRESHOLD_CR_E5 { None } else { Some(interp(&MINT_FEE, cr)) }
+/// Fee to lend USDC (Hylo's mint fee curve), or None at or over the buy trigger (2.538x): a
+/// lender's USDC never moves the book's leverage inside the neutral range (owner, research/01 §173).
+/// From there up it is swapped to xAsset first and lent as xAsset (`lend`). Under the trigger the
+/// door takes it, and only up to the trigger (`handle_lend_stable`, `math::door`).
+pub fn usdc_lend_fee(lev_e4: u128, p: &Params) -> Option<u64> {
+    if lev_e4 >= p.buy_trigger_lev_e4 as u128 {
+        return None;
+    }
+    Some(interp(&MINT_FEE, cr_e5(lev_e4)))
 }
-
 /// Fee to withdraw yxSOL as USDC (the Earn Pool's fee plus Hylo's redeem curve), or None under the
 /// target, where Hylo does not redeem into the pool.
 pub fn usdc_exit_fee(lev_e4: u128) -> Option<u64> {
@@ -100,8 +114,9 @@ pub fn usdc_exit_fee(lev_e4: u128) -> Option<u64> {
     if cr >= MINT_THRESHOLD_CR_E5 { None } else { Some(EARN_EXIT_FEE + interp(&REDEEM_FEE, cr)) }
 }
 
-/// Fee to withdraw yxSOL as xAsset: the Earn Pool's fee plus the buffer's redeem fee.
-pub const XASSET_EXIT_FEE: u64 = EARN_EXIT_FEE + BUFFER_REDEEM_FEE;
+/// Fee to withdraw yxSOL as xAsset: the Earn Pool's 0.1% alone (owner, research/01 §129). It was the
+/// Earn Pool's fee plus the buffer's redeem fee, 0.3%, which a lender paid back only after months.
+pub const XASSET_EXIT_FEE: u64 = EARN_EXIT_FEE;
 
 /// `amount` less `fee` (in 1e-5), and the fee, rounded up.
 pub fn take_fee_e5(amount: u64, fee: u64) -> (u64, u64) {
@@ -109,31 +124,41 @@ pub fn take_fee_e5(amount: u64, fee: u64) -> (u64, u64) {
     (amount - f.min(amount), f.min(amount))
 }
 
-/// Idle xAsset under a tenth of what is lent, the test the yxSOL doors use (instructions/pool.rs).
-pub fn scarce(pool: &Pool) -> bool {
-    pool.lent > 0 && pool.idle.saturating_mul(10) < pool.lent
-}
-
 fn bps_of(amount: u64, bps: u128) -> u64 {
     // Rounded up, so a fee is never 0 on a real amount.
     ((amount as u128 * bps).div_ceil(E4)) as u64
 }
 
-/// The fees on `amount` hyUSD put into a short: (to the protocol, to lenders).
-pub fn open_fees(pool: &Pool, amount: u64) -> (u64, u64) {
-    let lenders = if scarce(pool) { bps_of(amount, OPEN_SCARCE_LENDER_BPS) } else { 0 };
-    (bps_of(amount, OPEN_FEE_BPS), lenders)
+/// The fee zone for the book at leverage `lev_e4` on SOL: 0 up to the sell trigger, 1 from there
+/// to the sell route's outer bound, 2 over it.
+pub fn zone(lev_e4: u128, p: &Params) -> usize {
+    if lev_e4 > p.sell_outer_lev_e4 as u128 {
+        2
+    } else if lev_e4 > p.sell_trigger_lev_e4 as u128 {
+        1
+    } else {
+        0
+    }
 }
 
-/// The protocol's fee on `payout` hyUSD leaving a short.
-pub fn close_fee(pool: &Pool, payout: u64) -> u64 {
-    close_fee_when(scarce(pool), payout)
+/// The protocol's fee on `amount` USDC put into the book, by the leverage that leaves it at.
+pub fn open_fee(amount: u64, lev_after_e4: u128, p: &Params) -> u64 {
+    match OPEN_FEE_BPS[zone(lev_after_e4, p)] {
+        0 => 0,
+        bps => bps_of(amount, bps),
+    }
 }
 
-/// The same, with scarcity judged by the caller. A close judges it when the instruction starts,
-/// before the debt it repays hands xAsset back to the pool, so that xAsset earns the lower fee.
-pub fn close_fee_when(was_scarce: bool, payout: u64) -> u64 {
-    bps_of(payout, if was_scarce { CLOSE_FEE_SCARCE_BPS } else { CLOSE_FEE_BPS })
+/// The fee on `payout` USDC leaving the book, by the zone of `lev_e4`: the worse of the book's
+/// leverage before and after the sale (Hylo's rule, research/01 §131). All of it is the protocol's.
+pub fn close_fee(payout: u64, lev_e4: u128, p: &Params) -> u64 {
+    bps_of(payout, CLOSE_FEE_BPS[zone(lev_e4, p)]).min(payout)
+}
+
+/// The protocol's fee when a whole book is paid out (its last holder closing it, or a wiped
+/// book's remainder): the normal fee, since no book is left to protect.
+pub fn close_fee_flat(payout: u64) -> u64 {
+    bps_of(payout, CLOSE_FEE_BPS[0])
 }
 
 pub fn trade_fee(cost: u64) -> u64 {
@@ -157,4 +182,20 @@ pub fn book_lenders(pool: &mut Pool, amount: u64) -> Result<()> {
     pool.harvest_hyusd = pool.harvest_hyusd.checked_add(amount).ok_or(ShortsError::Math)?;
     pool.lender_fees = pool.lender_fees.checked_add(amount).ok_or(ShortsError::Math)?;
     Ok(())
+}
+
+/// Rebalancing P&L reaches yxSOL's withdrawal value as it happens (research/01 §124), as Hylo
+/// settles its rebalance P&L into the Earn Pool with each fill and eHYUSD's price moves with it.
+/// Borrow interest and the Earn harvest still vest once an epoch (`vest_if_due`). `lenders` is the
+/// change in what lenders own, xAsset atoms: a gain lifts the vested value by its share per claim,
+/// at most `INSTANT_VEST_MAX_BPS` of it per event (the rest waits for the vest); a loss lowers it
+/// by all of it, so the gap left for the vest (interest earned this epoch) stays what it was.
+pub fn vest_at_once(pool: &mut Pool, lenders: i128) {
+    if pool.lent == 0 || pool.vested_e12 == 0 || lenders == 0 {
+        return;
+    }
+    let v = pool.vested_e12 as u128;
+    let d = lenders.unsigned_abs() * E12 / pool.lent as u128;
+    let next = if lenders > 0 { v + d.min(v * INSTANT_VEST_MAX_BPS / E4) } else { v.saturating_sub(d) };
+    pool.vested_e12 = next.min(u64::MAX as u128) as u64;
 }

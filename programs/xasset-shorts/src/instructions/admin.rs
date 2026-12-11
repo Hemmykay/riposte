@@ -3,9 +3,10 @@
 //! lenders' loss (`cover_loss`, research/01 §82); nothing ever makes it.
 
 use anchor_lang::prelude::*;
-use anchor_spl::token::{Token, TokenAccount};
+use anchor_spl::token::{Mint, Token, TokenAccount};
 
 use super::pay_into_vault;
+use crate::constants::USDC_USD_PRICE;
 use crate::error::ShortsError;
 use crate::state::*;
 
@@ -22,7 +23,7 @@ pub fn handle_set_params(ctx: Context<AdminOnly>, params: Params) -> Result<()> 
     require!(params.is_valid(), ShortsError::BadParams);
     ctx.accounts.pool.params = params;
     msg!(
-        "XS set_params target_e4={} sell_e4={} buy_e4={} outer_e4={} sell_start={} sell_end={} buy_start={} buy_end={} ramp_unused={}",
+        "XS set_params target_e4={} sell_e4={} buy_e4={} outer_e4={} sell_start={} sell_end={} buy_start={} buy_end={} knee_e3={} knee_bps={}",
         params.target_lev_e4,
         params.sell_trigger_lev_e4,
         params.buy_trigger_lev_e4,
@@ -31,7 +32,8 @@ pub fn handle_set_params(ctx: Context<AdminOnly>, params: Params) -> Result<()> 
         params.sell_end_bps,
         params.buy_start_bps,
         params.buy_end_bps,
-        params.ramp_secs
+        params.sell_knee_lev_e3,
+        params.sell_knee_bps
     );
     Ok(())
 }
@@ -60,11 +62,52 @@ pub fn handle_set_controls(
     Ok(())
 }
 
-/// The borrow rate's curve (interest.rs, research/01 §51): the rate with nothing borrowed, at the
-/// kink, the kink's share borrowed, and the rate with everything borrowed, all in bps. The book is
-/// charged on the old curve up to its last charge; the new one applies from there.
-pub fn handle_set_borrow_rate(ctx: Context<AdminOnly>, base_bps: u32, mult_bps: u32) -> Result<()> {
+/// The daily allowance for yxSOL leaving as xAsset, in USDC value (research/01 §103). 0 = no cap.
+pub fn handle_set_redeem_cap(ctx: Context<AdminOnly>, cap: u64) -> Result<()> {
+    ctx.accounts.pool.redeem_cap = cap;
+    msg!("XS set_redeem_cap cap={}", cap);
+    Ok(())
+}
+
+/// The live book is charged on the old curve up to this second; the new curve applies from here
+/// (interest.rs). With no live book, `book` is the pool itself and nothing is charged.
+#[derive(Accounts)]
+pub struct SetBorrowRate<'info> {
+    pub admin: Signer<'info>,
+    #[account(mut, has_one = admin @ ShortsError::NotAdmin)]
+    pub pool: Box<Account<'info, Pool>>,
+    /// CHECK: the pool's live book, or the pool itself when it has none. `accrue_book` checks it.
+    #[account(mut)]
+    pub book: UncheckedAccount<'info>,
+    /// CHECK: Hylo's state account, checked in `hylo::load` when there is a book.
+    #[account(address = pool.hylo_state)]
+    pub hylo_state: UncheckedAccount<'info>,
+    /// CHECK: the price account Hylo reads, checked in `hylo::load` when there is a book.
+    #[account(address = pool.oracle)]
+    pub oracle: UncheckedAccount<'info>,
+    /// CHECK: Pyth's USDC/USD price account, checked in `hylo::usdc_price`.
+    #[account(address = USDC_USD_PRICE)]
+    pub usdc_oracle: UncheckedAccount<'info>,
+    #[account(address = pool.xasset_mint)]
+    pub xasset_mint: Box<Account<'info, Mint>>,
+}
+
+/// The borrow rate's curve (interest.rs, research/01 §52): a base and the multiplier's ceiling,
+/// in bps. The book is charged on the old curve up to this call; the new one applies from here.
+pub fn handle_set_borrow_rate(ctx: Context<SetBorrowRate>, base_bps: u32, mult_bps: u32) -> Result<()> {
     require!(crate::interest::valid_rate(base_bps, mult_bps), ShortsError::BadParams);
+    {
+        let a = &ctx.accounts;
+        let (pool_key, book, hs, or, uo, supply) = (
+            a.pool.key(),
+            a.book.to_account_info(),
+            a.hylo_state.to_account_info(),
+            a.oracle.to_account_info(),
+            a.usdc_oracle.to_account_info(),
+            a.xasset_mint.supply,
+        );
+        crate::interest::accrue_book(&mut ctx.accounts.pool, pool_key, &book, &hs, &or, &uo, supply, &Clock::get()?)?;
+    }
     let pool = &mut ctx.accounts.pool;
     pool.rate_base_bps = base_bps;
     pool.rate_mult_bps = mult_bps;
